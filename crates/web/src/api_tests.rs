@@ -1014,6 +1014,29 @@ async fn ptz_without_an_owner_is_503() {
 }
 
 #[tokio::test]
+async fn ptz_status_names_the_head_sensor() {
+    let dir = scratch("ptz-head");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../boards/anyka-av100-ptz.toml");
+    let profile = board::load(&path).unwrap();
+    let state = state_with(&dir, None, |c| {
+        c.board = Some(board::Resolved {
+            name: profile.name.clone(),
+            path: path.clone(),
+            reason: "test".into(),
+            profile,
+        })
+    });
+    let _seen = fake_ptz(&state.config.ptz_socket);
+    let router = app(state);
+    let (_admin, viewer) = tokens(&router).await;
+    let reply = send(&router, get_req("/api/ptz", Some(&viewer))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    // AV100: sensor 1 rides the head, sensor 0 is fixed.
+    assert_eq!(reply.json()["sensor"], json!(1));
+}
+
+#[tokio::test]
 async fn ptz_routes_translate_to_the_socket() {
     use ptz_proto::Request as P;
     let dir = scratch("ptz");

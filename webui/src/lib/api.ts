@@ -300,6 +300,8 @@ export interface PtzStatus {
   presets?: PtzPreset[]
   /** Travel range in the backend's units (degrees, or raw steps until calibrated). */
   limits?: PtzLimits
+  /** Sensor on the moving head: the camera whose view PTZ moves. */
+  sensor?: number
 }
 
 export interface PtzLimits {
