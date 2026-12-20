@@ -2952,8 +2952,7 @@ pub struct GetVideoEncoderConfigurationOptionsResponseElementTypeDeserializer {
         ::std::boxed::Box<GetVideoEncoderConfigurationOptionsResponseElementTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum GetVideoEncoderConfigurationOptionsResponseElementTypeDeserializerState {
-    Init__ , Options (:: core :: option :: Option << super :: super :: tt :: VideoEncoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum GetVideoEncoderConfigurationOptionsResponseElementTypeDeserializerState { Init__ , Options (:: core :: option :: Option << super :: super :: tt :: VideoEncoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl GetVideoEncoderConfigurationOptionsResponseElementTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -5110,8 +5109,7 @@ pub struct GetAudioSourceConfigurationOptionsResponseElementTypeDeserializer {
         ::std::boxed::Box<GetAudioSourceConfigurationOptionsResponseElementTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum GetAudioSourceConfigurationOptionsResponseElementTypeDeserializerState {
-    Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioSourceConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum GetAudioSourceConfigurationOptionsResponseElementTypeDeserializerState { Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioSourceConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl GetAudioSourceConfigurationOptionsResponseElementTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -7599,8 +7597,7 @@ pub struct GetAudioEncoderConfigurationOptionsResponseElementTypeDeserializer {
         ::std::boxed::Box<GetAudioEncoderConfigurationOptionsResponseElementTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum GetAudioEncoderConfigurationOptionsResponseElementTypeDeserializerState {
-    Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioEncoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum GetAudioEncoderConfigurationOptionsResponseElementTypeDeserializerState { Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioEncoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl GetAudioEncoderConfigurationOptionsResponseElementTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -10345,8 +10342,7 @@ pub struct GetAudioOutputConfigurationOptionsResponseElementTypeDeserializer {
         ::std::boxed::Box<GetAudioOutputConfigurationOptionsResponseElementTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum GetAudioOutputConfigurationOptionsResponseElementTypeDeserializerState {
-    Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioOutputConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum GetAudioOutputConfigurationOptionsResponseElementTypeDeserializerState { Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioOutputConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl GetAudioOutputConfigurationOptionsResponseElementTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -12834,8 +12830,7 @@ pub struct GetAudioDecoderConfigurationOptionsResponseElementTypeDeserializer {
         ::std::boxed::Box<GetAudioDecoderConfigurationOptionsResponseElementTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum GetAudioDecoderConfigurationOptionsResponseElementTypeDeserializerState {
-    Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioDecoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum GetAudioDecoderConfigurationOptionsResponseElementTypeDeserializerState { Init__ , Options (:: core :: option :: Option << super :: super :: tt :: AudioDecoderConfigurationOptionsType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl GetAudioDecoderConfigurationOptionsResponseElementTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,

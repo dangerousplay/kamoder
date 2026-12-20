@@ -1016,8 +1016,8 @@ async fn ptz_without_an_owner_is_503() {
 #[tokio::test]
 async fn ptz_status_names_the_head_sensor() {
     let dir = scratch("ptz-head");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../boards/anyka-av100-ptz.toml");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards/anyka-av100-ptz.toml");
     let profile = board::load(&path).unwrap();
     let state = state_with(&dir, None, |c| {
         c.board = Some(board::Resolved {

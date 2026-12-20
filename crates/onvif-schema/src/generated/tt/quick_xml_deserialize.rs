@@ -28258,8 +28258,7 @@ pub struct EventSubscriptionTypeDeserializer {
     state__: ::std::boxed::Box<EventSubscriptionTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum EventSubscriptionTypeDeserializerState {
-    Init__ , Filter (:: core :: option :: Option << super :: super :: wsnt :: FilterType as WithDeserializer > :: Deserializer >) , SubscriptionPolicy (:: core :: option :: Option << super :: EventSubscriptionSubscriptionPolicyElementType as WithDeserializer > :: Deserializer >) , Any (:: core :: option :: Option << AnyElement as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum EventSubscriptionTypeDeserializerState { Init__ , Filter (:: core :: option :: Option << super :: super :: wsnt :: FilterType as WithDeserializer > :: Deserializer >) , SubscriptionPolicy (:: core :: option :: Option << super :: EventSubscriptionSubscriptionPolicyElementType as WithDeserializer > :: Deserializer >) , Any (:: core :: option :: Option << AnyElement as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl EventSubscriptionTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -58699,8 +58698,7 @@ pub struct AudioDecoderConfigurationOptionsTypeDeserializer {
     state__: ::std::boxed::Box<AudioDecoderConfigurationOptionsTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum AudioDecoderConfigurationOptionsTypeDeserializerState {
-    Init__ , AacDecOptions (:: core :: option :: Option << super :: AacDecOptionsType as WithDeserializer > :: Deserializer >) , G711DecOptions (:: core :: option :: Option << super :: G711DecOptionsType as WithDeserializer > :: Deserializer >) , G726DecOptions (:: core :: option :: Option << super :: G726DecOptionsType as WithDeserializer > :: Deserializer >) , Extension (:: core :: option :: Option << super :: AudioDecoderConfigurationOptionsExtensionType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum AudioDecoderConfigurationOptionsTypeDeserializerState { Init__ , AacDecOptions (:: core :: option :: Option << super :: AacDecOptionsType as WithDeserializer > :: Deserializer >) , G711DecOptions (:: core :: option :: Option << super :: G711DecOptionsType as WithDeserializer > :: Deserializer >) , G726DecOptions (:: core :: option :: Option << super :: G726DecOptionsType as WithDeserializer > :: Deserializer >) , Extension (:: core :: option :: Option << super :: AudioDecoderConfigurationOptionsExtensionType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl AudioDecoderConfigurationOptionsTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,
@@ -72088,8 +72086,7 @@ pub struct IrCutFilterAutoAdjustmentOptionsTypeDeserializer {
     state__: ::std::boxed::Box<IrCutFilterAutoAdjustmentOptionsTypeDeserializerState>,
 }
 #[derive(Debug)]
-enum IrCutFilterAutoAdjustmentOptionsTypeDeserializerState {
-    Init__ , BoundaryType (:: core :: option :: Option << :: std :: string :: String as WithDeserializer > :: Deserializer >) , BoundaryOffset (:: core :: option :: Option << :: core :: primitive :: bool as WithDeserializer > :: Deserializer >) , ResponseTimeRange (:: core :: option :: Option << super :: DurationRangeType as WithDeserializer > :: Deserializer >) , Extension (:: core :: option :: Option << super :: IrCutFilterAutoAdjustmentOptionsExtensionType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
+enum IrCutFilterAutoAdjustmentOptionsTypeDeserializerState { Init__ , BoundaryType (:: core :: option :: Option << :: std :: string :: String as WithDeserializer > :: Deserializer >) , BoundaryOffset (:: core :: option :: Option << :: core :: primitive :: bool as WithDeserializer > :: Deserializer >) , ResponseTimeRange (:: core :: option :: Option << super :: DurationRangeType as WithDeserializer > :: Deserializer >) , Extension (:: core :: option :: Option << super :: IrCutFilterAutoAdjustmentOptionsExtensionType as WithDeserializer > :: Deserializer >) , Done__ , Unknown__ , }
 impl IrCutFilterAutoAdjustmentOptionsTypeDeserializer {
     fn from_bytes_start(
         helper: &mut DeserializeHelper,

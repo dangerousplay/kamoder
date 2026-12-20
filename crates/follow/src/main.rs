@@ -100,11 +100,7 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     };
     let guide = follow.guide.as_ref().map(|g| g.sensor);
-    let camera = cli
-        .camera
-        .or(guide)
-        .or(profile.ptz_sensor())
-        .unwrap_or(0);
+    let camera = cli.camera.or(guide).or(profile.ptz_sensor()).unwrap_or(0);
     let mut settings = Settings {
         motion_socket: cli.motion_socket,
         camera,

@@ -160,11 +160,15 @@ mod tests {
     #[test]
     fn args_pass_through_unchanged() {
         assert_eq!(
-            parse(&["test", "-p", "board", "--", "--nocapture"]).unwrap().task,
+            parse(&["test", "-p", "board", "--", "--nocapture"])
+                .unwrap()
+                .task,
             Some(Task::Test(rest(&["-p", "board", "--", "--nocapture"])))
         );
         assert_eq!(
-            parse(&["itest", "--no-build", "--", "-k", "wifi"]).unwrap().task,
+            parse(&["itest", "--no-build", "--", "-k", "wifi"])
+                .unwrap()
+                .task,
             Some(Task::Itest(rest(&["--no-build", "--", "-k", "wifi"])))
         );
         assert_eq!(

@@ -17,6 +17,10 @@ Feature spec: `.specs/features/board-agnostic/spec.md`
 
 Spec: `.specs/features/follow-movement/spec.md` (FOL-01..18). Status: P1 + web toggle implemented and host-tested (2026-10-14); hardware spikes T0 (MD grid ioctl) and T0b (first PTZ move) + threshold/FOV tuning pending.
 
+## Feature — clap everywhere + PTZ on the head sensor
+
+Spec: `.specs/features/clap-and-ptz-head/spec.md` (CLI-01..08, PTZ-H-01..07, REV-01..02, DEP-01..03). Status: tasks drafted 2026-12-19, awaiting approval.
+
 ## Milestone 2 — More silicon
 
 - EV200/EV300 pure-Rust backend (ISP + encoder RE from SDK as reference). Needs hardware.
