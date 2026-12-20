@@ -121,7 +121,12 @@ export default function PtzPage() {
   return (
     <div className="flex flex-col gap-4">
       <div className="grid items-start gap-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <SnapshotView hideWhenUnavailable intervalMs={fastPoll ? 2000 : 5000} />
+        {/* The head's sensor: the view that moves (AV100: sensor 1). */}
+        <SnapshotView
+          hideWhenUnavailable
+          camera={status.sensor}
+          intervalMs={fastPoll ? 2000 : 5000}
+        />
         <Card>
           <CardHeader>
             <CardTitle>Position</CardTitle>
