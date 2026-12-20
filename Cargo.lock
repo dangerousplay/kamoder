@@ -2032,6 +2032,7 @@ name = "kboot"
 version = "0.1.0"
 dependencies = [
  "bootctl",
+ "clap",
  "libc",
  "snafu",
 ]
