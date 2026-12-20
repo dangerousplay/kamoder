@@ -490,6 +490,15 @@ pub fn load(path: &Path) -> Result<Profile> {
 }
 
 impl Profile {
+    /// The sensor on the moving head: `ptz.sensor`, else the first video
+    /// sensor; `None` without a `[ptz]` table. The one rule ONVIF (which
+    /// profile carries PTZ), web (which view the PTZ page shows) and follow
+    /// share; on the AV100 only sensor 1 moves with the motor.
+    pub fn ptz_sensor(&self) -> Option<u32> {
+        let ptz = self.ptz.as_ref()?;
+        ptz.sensor.or_else(|| self.video.sensors.first().copied())
+    }
+
     /// Checks the rules serde cannot (BRD-04). Stops at the first violation.
     pub fn validate(&self) -> Result<(), Violation> {
         if self.name.trim().is_empty() {
@@ -876,6 +885,19 @@ tilt = [0, 70]
 
     fn parse(text: &str) -> Profile {
         toml::from_str(text).expect("parse")
+    }
+
+    #[test]
+    fn ptz_sensor_is_explicit_else_first_else_none() {
+        let first = parse(SAMPLE);
+        assert_eq!(first.ptz_sensor(), Some(0));
+        let mut explicit = parse(SAMPLE);
+        explicit.video.sensors = vec![0, 1];
+        explicit.ptz.as_mut().unwrap().sensor = Some(1);
+        assert_eq!(explicit.ptz_sensor(), Some(1));
+        let mut none = parse(SAMPLE);
+        none.ptz = None;
+        assert_eq!(none.ptz_sensor(), None);
     }
 
     /// Writes `text` as `<dir>/sample.toml` and loads it.

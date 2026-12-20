@@ -103,8 +103,7 @@ fn run(cli: Cli) -> Result<()> {
     let camera = cli
         .camera
         .or(guide)
-        .or(profile.ptz.as_ref().and_then(|ptz| ptz.sensor))
-        .or(profile.video.sensors.first().copied())
+        .or(profile.ptz_sensor())
         .unwrap_or(0);
     let mut settings = Settings {
         motion_socket: cli.motion_socket,
