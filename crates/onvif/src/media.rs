@@ -165,13 +165,17 @@ pub struct Media {
     /// Fallback address for URIs, used when the request arrived over
     /// loopback or on an unknown address (see [`resolve_server_ip`]).
     pub device_ip: String,
-    /// Every profile carries the PTZ configuration (see `ptz_soap`).
-    pub ptz: bool,
+    /// The sensor whose profile carries the PTZ configuration (the one on
+    /// the moving head, see `ptz_soap`); `None` = no PTZ.
+    pub ptz_sensor: Option<u32>,
     /// The board's microphones and speakers; empty without `[audio]`.
     pub audio: Audio,
     /// The last answer came from the board, not the producer (logged on
     /// change only).
     pub on_fallback: AtomicBool,
+    /// The last GetProfiles had no profile for `ptz_sensor` (logged on
+    /// change only).
+    pub ptz_head_missing: AtomicBool,
 }
 
 /// The served actions, named as in the WSDL (all Media reads are `Get…`).
@@ -269,6 +273,19 @@ fn respond(
     match action {
         A::GetProfiles => {
             request::<trt::GetProfiles>(body)?;
+            if let Some(head) = media.ptz_sensor {
+                let missing = !streams.iter().any(|s| s.index == head);
+                if media.ptz_head_missing.swap(missing, Ordering::Relaxed) != missing {
+                    if missing {
+                        tracing::warn!(
+                            sensor = head,
+                            "PTZ head sensor has no profile; no profile offers PTZ"
+                        );
+                    } else {
+                        tracing::info!(sensor = head, "PTZ head sensor profile is back");
+                    }
+                }
+            }
             let profiles = trt::GetProfilesResponse {
                 profiles: streams.iter().map(|s| media.profile(s, audio)).collect(),
             };
@@ -457,7 +474,8 @@ impl Media {
             video_encoder_configuration: Some(video_encoder_configuration(stream)),
             audio_encoder_configuration: self.audio.profile_encoder(audio),
             video_analytics_configuration: None,
-            ptz_configuration: self.ptz.then(ptz_soap::configuration),
+            ptz_configuration: (self.ptz_sensor == Some(stream.index))
+                .then(ptz_soap::configuration),
             metadata_configuration: None,
             extension: self.audio.profile_extension(audio),
         }

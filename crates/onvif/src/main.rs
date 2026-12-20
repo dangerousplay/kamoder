@@ -248,6 +248,7 @@ fn serve(cli: Cli) -> Result<()> {
         snapshot_path: leading_slash(&cli.snapshot_path),
         secret,
         ptz: motor.clone(),
+        ptz_sensor: board.profile.ptz_sensor(),
         lights: (!cli.lights_socket.is_empty())
             .then(|| lights_proto::Client::new(&cli.lights_socket)),
         audio: audio::Audio::new(

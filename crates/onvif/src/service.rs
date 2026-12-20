@@ -47,6 +47,9 @@ pub struct Settings {
     /// The motor, when this camera has one (`--ptz`); PTZ is served and
     /// advertised only then.
     pub ptz: Option<Arc<Ptz>>,
+    /// The sensor on the moving head, whose profile alone advertises PTZ
+    /// (board `ptz_sensor()`); `None` = the first of `video`.
+    pub ptz_sensor: Option<u32>,
     /// The lights owner's socket, through which Imaging (IR-cut filter) is
     /// served; `None` = no Imaging service. Advertised only while it answers.
     pub lights: Option<lights_proto::Client>,
@@ -80,17 +83,23 @@ pub fn build(settings: &Settings) -> Result<OnvifServer, OnvifError> {
             "the board profile lists no video sensor".into(),
         ));
     }
-    // The motor turns the whole head, so PTZ answers on every sensor's
-    // profile (see `ptz_soap`).
-    let ptz_profiles: Vec<String> = settings
-        .video
-        .iter()
-        .map(|v| media::profile_token(v.index))
-        .collect();
+    // Only the head sensor's profile advertises PTZ; calls are accepted on
+    // every sensor's profile (see `ptz_soap`).
+    let head = settings
+        .ptz_sensor
+        .or_else(|| settings.video.first().map(|v| v.index));
+    let ptz_profiles = ptz_soap::Profiles {
+        all: settings
+            .video
+            .iter()
+            .map(|v| media::profile_token(v.index))
+            .collect(),
+        head: head.map(media::profile_token),
+    };
     let mut server = OnvifServer::new(&config).with_metrics(Arc::new(Metrics));
 
     if let Some(motor) = &settings.ptz {
-        ptz_soap::register(&mut server, motor, &ptz_profiles);
+        ptz_soap::register(&mut server, motor, ptz_profiles);
     }
     let ptz = settings.ptz.is_some();
     if let Some(lights) = &settings.lights {
@@ -129,9 +138,10 @@ pub fn build(settings: &Settings) -> Result<OnvifServer, OnvifError> {
             snapshot_port: settings.web_port,
             snapshot_path: settings.snapshot_path.clone(),
             device_ip: settings.device_ip.clone(),
-            ptz,
+            ptz_sensor: head.filter(|_| ptz),
             audio: settings.audio.clone(),
             on_fallback: Default::default(),
+            ptz_head_missing: Default::default(),
         },
     );
 
@@ -244,6 +254,7 @@ pub mod tests {
                 password: "correct horse".into(),
             }),
             ptz,
+            ptz_sensor: None,
             lights: None,
             audio: Audio::default(),
         }
@@ -921,9 +932,12 @@ pub mod tests {
     fn av100_settings(producer: String) -> Settings {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../boards/anyka-av100-ptz.toml");
-        let video = board::load(&path).unwrap().video;
+        let profile = board::load(&path).unwrap();
+        let ptz_sensor = profile.ptz_sensor();
+        let video = profile.video;
         Settings {
             producer: Some(producer),
+            ptz_sensor,
             video: video
                 .sensors
                 .iter()
@@ -1182,9 +1196,9 @@ pub mod tests {
         handle.shutdown().await.unwrap();
     }
 
-    /// PTZ hangs off every sensor's profile.
+    /// PTZ hangs off the head sensor's profile only (AV100: sensor 1).
     #[tokio::test(flavor = "current_thread")]
-    async fn ptz_is_on_every_profile() {
+    async fn ptz_is_only_on_the_head_profile() {
         let (ptz, _clock) = manual_sim();
         let settings = Settings {
             ptz: Some(ptz),
@@ -1204,11 +1218,56 @@ pub mod tests {
             .iter()
             .map(|p| p.ptz_configuration.is_some())
             .collect();
-        assert_eq!(with_ptz, [true, true]);
+        assert_eq!(with_ptz, [false, true]);
+        // An NVR configured on the fixed sensor's profile still drives it.
+        let (status, body) = call(
+            addr,
+            &text_header("nvr", "correct horse"),
+            "<tptz:GetStatus><tptz:ProfileToken>Profile_vs0</tptz:ProfileToken></tptz:GetStatus>",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
         handle.shutdown().await.unwrap();
     }
 
-    /// With sensor 0 missing, the only listed profile still drives the motor.
+    /// With the head sensor missing, no listed profile advertises PTZ.
+    #[tokio::test(flavor = "current_thread")]
+    async fn no_ptz_profile_without_the_head_sensor() {
+        let statuses = vec![running(
+            0,
+            video_proto::StreamInfo {
+                codec: "H.264".into(),
+                profile: "Main".into(),
+                width: 640,
+                height: 360,
+                fps: 10,
+                gop: 20,
+                target_kbps: 512,
+                kbps: 500.0,
+                encoder: "fake".into(),
+            },
+        )];
+        let (producer, _) = crate::producer::fake::serve(statuses).await;
+        let (ptz, _clock) = manual_sim();
+        let settings = Settings {
+            ptz: Some(ptz),
+            ..av100_settings(producer)
+        };
+        let (addr, mut handle) = start(settings).await;
+        let (status, body) = call(
+            addr,
+            &text_header("nvr", "correct horse"),
+            "<trt:GetProfiles/>",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let profiles: trt::GetProfilesResponse = parse(&body);
+        assert_eq!(profiles.profiles.len(), 1);
+        assert!(profiles.profiles[0].ptz_configuration.is_none());
+        handle.shutdown().await.unwrap();
+    }
+
+    /// With sensor 0 missing, the head sensor's profile still drives the motor.
     #[tokio::test(flavor = "current_thread")]
     async fn ptz_answers_on_the_second_sensor_alone() {
         let statuses = vec![running(

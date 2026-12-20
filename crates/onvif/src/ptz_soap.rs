@@ -1,9 +1,13 @@
 //! The ONVIF PTZ service (`ver20/ptz/wsdl`) on top of [`Ptz`].
 //!
 //! One node (`ptz_node`) with one configuration (`ptz_config`) attached to
-//! every sensor's media profile: the motor turns the whole head, so each
-//! stream moves with it, and an NVR that only picked one sensor (or a board
-//! whose first sensor failed) still has PTZ. Coordinates use ONVIF's generic spaces:
+//! the media profile of the sensor on the moving head only (board
+//! `ptz.sensor`, see `board::Profile::ptz_sensor`). On the AV100 sensor 1
+//! rides the head and sensor 0 is fixed in the base (live-checked
+//! 2026-11-01), so advertising PTZ on every profile made NVRs pick the fixed
+//! view as the PTZ camera. PTZ calls still accept any listed profile token,
+//! so an NVR set up before this change keeps working. Coordinates use
+//! ONVIF's generic spaces:
 //! positions and translations in `[-1, 1]` over the backend's limits,
 //! velocities in `[-1, 1]` (the backend's own unit), speed ignored. No zoom.
 //!
@@ -89,9 +93,17 @@ const ACTIONS: &[(&str, Action)] = &[
     ("GotoHomePosition", Action::GotoHomePosition),
 ];
 
+/// The profile tokens PTZ calls accept: every sensor's, and among them the
+/// head sensor's, the only one that advertises PTZ.
+#[derive(Debug, Clone)]
+pub struct Profiles {
+    pub all: Vec<String>,
+    pub head: Option<String>,
+}
+
 /// Registers every served PTZ action on `server`.
-pub fn register(server: &mut OnvifServer, ptz: &Arc<Ptz>, profile_tokens: &[String]) {
-    let profiles: Arc<[String]> = Arc::from(profile_tokens);
+pub fn register(server: &mut OnvifServer, ptz: &Arc<Ptz>, profiles: Profiles) {
+    let profiles = Arc::new(profiles);
     for (name, action) in ACTIONS {
         server.register_handler(
             name,
@@ -106,7 +118,7 @@ pub fn register(server: &mut OnvifServer, ptz: &Arc<Ptz>, profile_tokens: &[Stri
 
 struct PtzAction {
     ptz: Arc<Ptz>,
-    profiles: Arc<[String]>,
+    profiles: Arc<Profiles>,
     action: Action,
 }
 
@@ -121,7 +133,7 @@ impl OnvifActionHandler for PtzAction {
 /// envelope.
 fn respond(
     ptz: &Ptz,
-    profiles: &[String],
+    profiles: &Profiles,
     action: Action,
     body: &str,
 ) -> Result<String, OnvifError> {
@@ -487,8 +499,15 @@ fn backend_fault(error: anyka_ptz::Error) -> OnvifError {
     }
 }
 
-fn check_profile(token: &str, profiles: &[String]) -> Result<(), OnvifError> {
-    if profiles.iter().any(|p| p == token) {
+fn check_profile(token: &str, profiles: &Profiles) -> Result<(), OnvifError> {
+    if profiles.all.iter().any(|p| p == token) {
+        if profiles.head.as_deref().is_some_and(|head| head != token) {
+            tracing::debug!(
+                token,
+                head = profiles.head.as_deref(),
+                "PTZ call on a profile whose sensor does not move with the head"
+            );
+        }
         Ok(())
     } else {
         Err(sender(format!("no profile {token:?}")))
