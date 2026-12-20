@@ -814,8 +814,9 @@ impl Handler for SshSession {
     async fn auth_publickey_offered(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        offer: russh::server::PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let public_key = offer.public_key;
         // Saying no to an unknown key here spares the client a signature;
         // the real decision is made in `auth_publickey`.
         if self.store.key_allowed(user, public_key) {
@@ -828,8 +829,9 @@ impl Handler for SshSession {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        verified: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        let public_key = verified.public_key;
         if self.store.key_allowed(user, public_key) {
             counter!("kamoder_sshd_auth_attempts_total", "outcome" => "accepted").increment(1);
             tracing::info!(peer = %self.peer(), user, "authenticated with a public key");

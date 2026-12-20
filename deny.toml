@@ -8,10 +8,16 @@ targets = ["armv5te-unknown-linux-uclibceabi"]
 all-features = true
 
 [advisories]
-# Fail on any unpatched advisory. There is no allow-list on purpose: an SSH
-# server on a LAN-reachable camera is not the place to carry known holes.
+# Fail on any unpatched advisory. Only advisories that carry no known hole
+# may be ignored, each with its reason: an SSH server on a LAN-reachable
+# camera is not the place to carry known holes.
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono is unmaintained (no vulnerability). Pulled in only by
+    # file-rotate (supervisor/telemetry log rotation). Drop this when
+    # file-rotate is replaced. Accepted 2026-12-20.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; via file-rotate, no known hole" },
+]
 
 [licenses]
 # Permissive licences plus the ones the crypto and SSH stacks actually use.
