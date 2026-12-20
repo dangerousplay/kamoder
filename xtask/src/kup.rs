@@ -85,12 +85,6 @@ const USAGE: &str = "usage: ./x kup [--dist DIR] [--out DIR] [--version V] [--ch
               [--key PATH [--pub PATH]... | --test-key] [--boot-dir DIR | --no-boot]
               [--no-strip]";
 
-pub fn help() {
-    println!("  kup [--test-key | --key PATH] [--version V] [--channel stable|beta] [--seq N] ...");
-    println!("                          signed OTA package from dist/anyka_rust into dist/kup:");
-    println!("                          kamoder-<ver>-update.kup + manifest.json(.minisig); ./x kup --help");
-}
-
 #[derive(Debug, Default)]
 struct Options {
     dist: Option<PathBuf>,
