@@ -23,7 +23,7 @@
 
 ## CLI
 
-- Every binary uses `clap` derive (`#[derive(Parser)]`), doc comments on fields become `--help`; defaults on the field (`default_value`, `default_value_t`, `env = "ANYKA_..."`). Legacy flag spellings kept for script compatibility (`wdt_feeder -i/-m/-w`, positional demo args).
+- Every binary uses `clap` derive (`#[derive(Parser)]`), doc comments on fields become `--help`; defaults on the field (`default_value`, `default_value_t`, `env = "ANYKA_..."`). Legacy flag spellings kept for script compatibility (`wdt_feeder -i/-m/-w`, positional demo args). No exceptions among shipped binaries since 2026-12-20: `kboot` (boot-critical, +280 KiB stripped accepted), `ptz-probe`, `wiphy-netns` and `xtask` (pass-through `rest` per task) moved to clap. The only hand parser left is the never-shipped `crates/fetch/examples/get.rs`, which measures `fetch`'s binary size.
 - Subcommands where a binary has modes (`camera serve|probe`, `web ... serve`, `wifi status`, `supervisor board [--shell]`, `supervisor --check`).
 - Board-driven values: CLI flags override the board profile, which overrides built-in defaults (`crates/camerad/src/settings.rs`, `crates/wifi/src/hardware.rs`); flags that used to carry AV100 defaults are now `Option` with "[default: the profile's ...]" help text.
 - CLI parse tests assert defaults (e.g. `crates/lights/src/main.rs`, `crates/onvif/src/main.rs` tests check socket paths).

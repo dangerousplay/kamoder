@@ -132,6 +132,7 @@ pub fn plan(
             options.preset_motor.steps_per_degree_pan = head.steps_per_degree;
             options.preset_motor.steps_per_degree_tilt = head.steps_per_degree;
             options.preset_motor.limits = Some(limits);
+            options.preset_motor.home_on_start = head.home_on_start;
         }
         // The library loads its own driver, so `module` has no use here.
         // `steps_per_degree` is not mapped onto `SdkConfig::angle_rate`: the
@@ -275,15 +276,59 @@ impl Ptz {
         self.backend.remove_preset(token)
     }
 
-    /// The backend's homing run if it has one, else the centre of the limits.
+    /// The preset the head rests at: the one named `home` (any case), else
+    /// the first saved one; `None` without presets.
+    pub fn home_preset(&self) -> Option<Preset> {
+        let presets = self.presets();
+        presets
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case("home"))
+            .cloned()
+            .or_else(|| {
+                presets
+                    .into_iter()
+                    .min_by_key(|p| p.token.parse::<u32>().unwrap_or(u32::MAX))
+            })
+    }
+
+    /// At start-up, after any homing the backend runs on open: move to
+    /// [`Self::home_preset`] if there is one. Not a manual command, so it
+    /// does not pause following.
+    pub fn go_to_start(&self) {
+        let Some(preset) = self.home_preset() else {
+            return;
+        };
+        match self.backend.goto(preset.pan_deg, preset.tilt_deg) {
+            Ok(()) => {
+                tracing::info!(preset = %preset.name, pan = preset.pan_deg, tilt = preset.tilt_deg, "PTZ: going to the start preset")
+            }
+            Err(error) => {
+                tracing::warn!(preset = %preset.name, %error, "PTZ: cannot go to the start preset")
+            }
+        }
+    }
+
+    /// The home position: [`Self::home_preset`] if there is one, else the
+    /// backend's homing run, else the centre of the limits. The follow
+    /// tracker returning after a lost target goes to the centre instead of
+    /// grinding into the end stops every time.
     pub fn home(&self, source: Source) -> anyka_ptz::Result<()> {
         self.record(source);
-        match self.backend.home() {
-            Err(anyka_ptz::Error::Unsupported { .. }) => {
-                let (pan, tilt) = self.limits().center();
-                self.backend.goto(pan, tilt)?;
-            }
-            other => other?,
+        if let Some(preset) = self.home_preset() {
+            self.backend.goto(preset.pan_deg, preset.tilt_deg)?;
+            self.set_deadline(None);
+            return Ok(());
+        }
+        let centre = match source {
+            Source::Follow => true,
+            Source::Manual => match self.backend.home() {
+                Err(anyka_ptz::Error::Unsupported { .. }) => true,
+                other => other.map(|()| false)?,
+            },
+        };
+        if centre {
+            let (pan, tilt) = self.limits().center();
+            self.backend.goto(pan, tilt)?;
         }
         self.set_deadline(None);
         Ok(())
@@ -375,6 +420,64 @@ pub mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn the_home_preset_is_named_home_else_the_first() {
+        let ptz = sim();
+        assert!(ptz.home_preset().is_none());
+        ptz.set_preset("door", None).unwrap();
+        ptz.set_preset("desk", None).unwrap();
+        assert_eq!(ptz.home_preset().unwrap().name, "door");
+        ptz.set_preset("Home", None).unwrap();
+        assert_eq!(ptz.home_preset().unwrap().name, "Home");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn start_and_home_go_to_the_home_preset() {
+        async fn settle(ptz: &Ptz) {
+            for _ in 0..200 {
+                if !ptz.position().moving {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the sim never stopped");
+        }
+        let ptz = sim();
+        ptz.go_to_start(); // no presets: nothing to do
+        assert!(!ptz.position().moving);
+        ptz.goto(30.0, 10.0, Source::Follow).unwrap();
+        settle(&ptz).await;
+        ptz.set_preset("home", None).unwrap();
+        ptz.goto(0.0, 0.0, Source::Follow).unwrap();
+        settle(&ptz).await;
+        ptz.go_to_start();
+        assert_eq!(ptz.last_manual_ago(), None, "start-up is not manual");
+        settle(&ptz).await;
+        let p = ptz.position();
+        assert_eq!((p.pan_deg, p.tilt_deg), (30.0, 10.0));
+        ptz.goto(0.0, 0.0, Source::Follow).unwrap();
+        settle(&ptz).await;
+        ptz.home(M).unwrap();
+        settle(&ptz).await;
+        let p = ptz.position();
+        assert_eq!((p.pan_deg, p.tilt_deg), (30.0, 10.0));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn follow_returns_to_the_centre_without_a_preset() {
+        let ptz = sim();
+        ptz.home(Source::Follow).unwrap();
+        for _ in 0..200 {
+            if !ptz.position().moving {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (pan, tilt) = ptz.limits().center();
+        let p = ptz.position();
+        assert_eq!((p.pan_deg, p.tilt_deg), (pan, tilt));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn home_falls_back_to_the_backend_or_centre() {
         let ptz = sim();
         // Sim implements home(): it travels to the minimum.
@@ -437,6 +540,8 @@ pub mod tests {
             pan: [10.0, 300.0],
             tilt: [5.0, 90.0],
             steps_per_degree: 2.5,
+            sensor: None,
+            home_on_start: false,
             follow: None,
         }
     }

@@ -7,9 +7,12 @@ license.workspace = true
 publish = false
 
 # Boot-critical and run before anything else: kept to `bootctl` (itself only
-# crc32fast + snafu) and `libc` for sync/reboot/fstat. No tokio, no clap, no
-# tracing, no serde (status JSON is a handful of fixed fields, escaped by hand).
+# crc32fast + snafu), `libc` for sync/reboot/fstat and `clap` for the command
+# line (workspace rule; size cost measured in clap-and-ptz-head T5). No tokio,
+# no tracing, no serde (status JSON is a handful of fixed fields, escaped by
+# hand).
 [dependencies]
+clap.workspace = true
 bootctl.workspace = true
 libc.workspace = true
 snafu.workspace = true

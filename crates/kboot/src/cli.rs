@@ -1,18 +1,24 @@
-//! Hand-rolled argument parsing.
+//! Command line, parsed with clap derive (CONVENTIONS "CLI").
 //!
-//! clap would be the workspace norm (CONVENTIONS "CLI"), but this binary runs
-//! on every boot before the stack and its whole job is a few flags; a parser
-//! this size keeps it small and quick to start. `--flag value` and
-//! `--flag=value` are accepted; unknown flags are errors.
+//! `--flag value` and `--flag=value` are accepted; unknown flags are errors
+//! (exit 2). The parsed form is the plain [`Command`] enum `main` runs, so
+//! the rest of kboot never sees clap types.
 
 use std::path::PathBuf;
 
 use bootctl::Slot;
+use clap::{Args, Parser, Subcommand};
 
 /// Default `guard` poll interval, seconds (design §3).
 pub const DEFAULT_POLL_SECS: u64 = 10;
 /// Default `activate` tries (design §6).
 pub const DEFAULT_TRIES: u8 = 3;
+
+/// The build version `--version` prints.
+pub const VERSION: &str = match option_env!("KAMODER_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// A parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,152 +49,137 @@ pub enum Command {
         version: String,
         tries: u8,
     },
-    Version,
-    Help,
 }
 
-pub const USAGE: &str = "\
-usage: kboot <command> [options]
-
-  select   --root R                       choose the slot to boot; prints
-                                          KSLOT= KSLOT_DIR= KTRIAL= KVERSION=
-  guard    --root R --window SECS [--poll SECS] [--dry-run]
-                                          reboot unless the trial commits in time
-  status   --root R [--json]              show the record and both slots
-  mark-good --root R [--slot a|b]         commit a slot (default: last booted)
-  rollback --root R                       boot the other committed slot next
-  activate --root R --slot a|b --version V [--tries N]
-                                          make a slot the next trial boot
-  --version                               print the kboot version
-";
-
-/// Flag values collected for one subcommand.
-#[derive(Default)]
-struct Flags {
-    root: Option<String>,
-    window: Option<String>,
-    poll: Option<String>,
-    slot: Option<String>,
-    version: Option<String>,
-    tries: Option<String>,
-    dry_run: bool,
-    json: bool,
+/// Boot-time A/B slot selector and trial guard.
+#[derive(Debug, Parser)]
+#[command(name = "kboot", version = VERSION)]
+struct Cli {
+    #[command(subcommand)]
+    command: Sub,
 }
 
-/// Parses `args` (without the program name).
-pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
-    let mut args = args.into_iter();
-    let Some(cmd) = args.next() else {
-        return Err("missing command".into());
-    };
-    let (value_flags, bool_flags): (&[&str], &[&str]) = match cmd.as_str() {
-        "--version" | "-V" => return Ok(Command::Version),
-        "--help" | "-h" | "help" => return Ok(Command::Help),
-        "select" | "rollback" => (&["root"], &[]),
-        "guard" => (&["root", "window", "poll"], &["dry-run"]),
-        "status" => (&["root"], &["json"]),
-        "mark-good" => (&["root", "slot"], &[]),
-        "activate" => (&["root", "slot", "version", "tries"], &[]),
-        other => return Err(format!("unknown command {other:?}")),
-    };
+/// The card root holding `anyka_rust/` (every command needs it).
+#[derive(Debug, Args)]
+struct Root {
+    /// Card root, e.g. `/mnt`.
+    #[arg(long)]
+    root: PathBuf,
+}
 
-    let mut flags = Flags::default();
-    while let Some(arg) = args.next() {
-        if arg == "--help" || arg == "-h" {
-            return Ok(Command::Help);
-        }
-        let Some(body) = arg.strip_prefix("--") else {
-            return Err(format!("unexpected argument {arg:?}"));
-        };
-        let (name, inline) = match body.split_once('=') {
-            Some((n, v)) => (n, Some(v.to_owned())),
-            None => (body, None),
-        };
-        if bool_flags.contains(&name) {
-            if inline.is_some() {
-                return Err(format!("--{name} takes no value"));
-            }
-            match name {
-                "dry-run" => flags.dry_run = true,
-                _ => flags.json = true,
-            }
-            continue;
-        }
-        if !value_flags.contains(&name) {
-            return Err(format!("unknown option --{name} for {cmd}"));
-        }
-        let value = match inline {
-            Some(v) => v,
-            None => args
-                .next()
-                .ok_or_else(|| format!("--{name} needs a value"))?,
-        };
-        let slot = match name {
-            "root" => &mut flags.root,
-            "window" => &mut flags.window,
-            "poll" => &mut flags.poll,
-            "slot" => &mut flags.slot,
-            "version" => &mut flags.version,
-            _ => &mut flags.tries,
-        };
-        *slot = Some(value);
-    }
+#[derive(Debug, Subcommand)]
+enum Sub {
+    /// Choose the slot to boot; prints KSLOT= KSLOT_DIR= KTRIAL= KVERSION=.
+    Select(Root),
+    /// Reboot unless the trial commits in time.
+    Guard {
+        #[command(flatten)]
+        root: Root,
+        /// Seconds the trial has to commit.
+        #[arg(long, value_parser = positive)]
+        window: u64,
+        /// Poll interval, seconds.
+        #[arg(long, value_parser = positive, default_value_t = DEFAULT_POLL_SECS)]
+        poll: u64,
+        /// Log instead of rebooting.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show the record and both slots.
+    Status {
+        #[command(flatten)]
+        root: Root,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Commit a slot (default: the last booted one).
+    MarkGood {
+        #[command(flatten)]
+        root: Root,
+        /// `a` or `b`.
+        #[arg(long, value_parser = parse_slot)]
+        slot: Option<Slot>,
+    },
+    /// Boot the other committed slot next.
+    Rollback(Root),
+    /// Make a slot the next trial boot.
+    Activate {
+        #[command(flatten)]
+        root: Root,
+        /// `a` or `b`.
+        #[arg(long, value_parser = parse_slot)]
+        slot: Slot,
+        /// Version installed in the slot.
+        #[arg(long)]
+        version: String,
+        /// Trial boots before falling back.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..), default_value_t = DEFAULT_TRIES)]
+        tries: u8,
+    },
+}
 
-    let root = PathBuf::from(flags.root.take().ok_or("--root is required")?);
-    let slot = flags.slot.as_deref().map(parse_slot).transpose()?;
-    Ok(match cmd.as_str() {
-        "select" => Command::Select { root },
-        "rollback" => Command::Rollback { root },
-        "status" => Command::Status {
-            root,
-            json: flags.json,
+/// Parses a full command line (program name first). `Err` carries clap's
+/// rendered message: `--help`/`--version` (exit 0) or a usage error (exit 2).
+pub fn parse<I, T>(args: I) -> Result<Command, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let cli = Cli::try_parse_from(args)?;
+    Ok(match cli.command {
+        Sub::Select(Root { root }) => Command::Select { root },
+        Sub::Rollback(Root { root }) => Command::Rollback { root },
+        Sub::Status { root, json } => Command::Status {
+            root: root.root,
+            json,
         },
-        "mark-good" => Command::MarkGood { root, slot },
-        "guard" => Command::Guard {
-            root,
-            window: positive(
-                "window",
-                flags.window.as_deref().ok_or("--window is required")?,
-            )?,
-            poll: match flags.poll.as_deref() {
-                Some(p) => positive("poll", p)?,
-                None => DEFAULT_POLL_SECS,
-            },
-            dry_run: flags.dry_run,
+        Sub::MarkGood { root, slot } => Command::MarkGood {
+            root: root.root,
+            slot,
         },
-        _ => Command::Activate {
+        Sub::Guard {
             root,
-            slot: slot.ok_or("--slot is required")?,
-            version: flags.version.ok_or("--version is required")?,
-            tries: match flags.tries.as_deref() {
-                Some(t) => t
-                    .parse()
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| format!("--tries must be 1..=255, got {t:?}"))?,
-                None => DEFAULT_TRIES,
-            },
+            window,
+            poll,
+            dry_run,
+        } => Command::Guard {
+            root: root.root,
+            window,
+            poll,
+            dry_run,
+        },
+        Sub::Activate {
+            root,
+            slot,
+            version,
+            tries,
+        } => Command::Activate {
+            root: root.root,
+            slot,
+            version,
+            tries,
         },
     })
 }
 
 fn parse_slot(s: &str) -> Result<Slot, String> {
-    Slot::from_name(s).ok_or_else(|| format!("--slot must be a or b, got {s:?}"))
+    Slot::from_name(s).ok_or_else(|| format!("must be a or b, got {s:?}"))
 }
 
-fn positive(name: &str, s: &str) -> Result<u64, String> {
+fn positive(s: &str) -> Result<u64, String> {
     s.parse()
         .ok()
         .filter(|&n| n > 0)
-        .ok_or_else(|| format!("--{name} must be a positive number of seconds, got {s:?}"))
+        .ok_or_else(|| format!("must be a positive number of seconds, got {s:?}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn p(s: &str) -> Result<Command, String> {
-        parse(s.split_whitespace().map(str::to_owned))
+    fn p(s: &str) -> Result<Command, clap::Error> {
+        parse(std::iter::once("kboot").chain(s.split_whitespace()))
     }
 
     #[test]
@@ -231,7 +222,14 @@ mod tests {
                 slot: None
             }
         );
-        assert_eq!(p("--version").unwrap(), Command::Version);
+        assert_eq!(
+            p("--version").unwrap_err().kind(),
+            clap::error::ErrorKind::DisplayVersion
+        );
+        assert_eq!(
+            p("--help").unwrap_err().kind(),
+            clap::error::ErrorKind::DisplayHelp
+        );
         assert_eq!(
             p("status --root /r --json").unwrap(),
             Command::Status {
@@ -254,5 +252,34 @@ mod tests {
         assert!(p("activate --root /r --slot b --version v --tries 0").is_err());
         assert!(p("frobnicate --root /r").is_err());
         assert!(p("select /r").is_err());
+        assert!(p("activate --root /r --slot a --version v --tries 256").is_err());
+        assert!(p("guard --root /r --window 5 --dry-run=yes").is_err());
+        assert_eq!(p("frobnicate").unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn inline_values_and_defaults() {
+        assert_eq!(
+            p("activate --root=/r --slot=A --version=v3 --tries=1").unwrap(),
+            Command::Activate {
+                root: "/r".into(),
+                slot: Slot::A,
+                version: "v3".into(),
+                tries: 1
+            }
+        );
+        assert_eq!(
+            p("mark-good --root /r --slot b").unwrap(),
+            Command::MarkGood {
+                root: "/r".into(),
+                slot: Some(Slot::B)
+            }
+        );
+        assert_eq!(
+            p("rollback --root /r").unwrap(),
+            Command::Rollback { root: "/r".into() }
+        );
+        assert_eq!(DEFAULT_POLL_SECS, 10);
+        assert_eq!(DEFAULT_TRIES, 3);
     }
 }

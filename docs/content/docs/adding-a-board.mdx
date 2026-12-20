@@ -194,6 +194,7 @@ Optional.
 | `module` | path | none | Kernel module that creates `device` |
 | `pan`, `tilt` | `[min, max]` floats | required | Degrees; finite with `min < max` |
 | `steps_per_degree` | float | `1.0` | Finite and positive |
+| `sensor` | sensor index | first of `video.sensors` | The sensor on the moving head; must be in `video.sensors`. Only its ONVIF profile offers PTZ, the web PTZ page shows its view, and follow watches it |
 
 ### `[ptz.follow]`
 

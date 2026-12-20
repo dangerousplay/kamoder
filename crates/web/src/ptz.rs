@@ -55,6 +55,10 @@ pub struct PtzStatus {
     pub moving: bool,
     pub limits: Limits,
     pub presets: Vec<PtzPreset>,
+    /// The sensor on the moving head (board `ptz_sensor()`), whose view the
+    /// PTZ page shows; absent when the board is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor: Option<u32>,
 }
 
 /// `api.ts` `PtzMove`: velocities in `[-1, 1]`, scaled by `speed`.
@@ -164,6 +168,11 @@ async fn status(State(state): State<AppState>, _: AuthUser) -> Result<Json<PtzSt
         moving: position.moving,
         limits,
         presets,
+        sensor: state
+            .config
+            .board
+            .as_ref()
+            .and_then(|b| b.profile.ptz_sensor()),
     }))
 }
 

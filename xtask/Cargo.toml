@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 eyre = "0.6"
+clap = { version = "4", features = ["derive"] }
 # `./x check-boards` validates boards/*.toml with the same code the services
 # use. Host-safe: serde/toml only, no SDK.
 board = { path = "../crates/board" }

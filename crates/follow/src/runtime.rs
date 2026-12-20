@@ -23,7 +23,7 @@
 //!   start and reused; the detector is fixed arrays. Per grid only the JSON
 //!   decode and the (one-connection-per-request) PTZ client allocate.
 
-use crate::control::{Action, ControlConfig, Controller, Input, State as Ctl};
+use crate::control::{Action, ControlConfig, Controller, Guide, Input, State as Ctl};
 use crate::detect::{DetectConfig, Detector};
 use crate::server::Shared;
 use follow_proto::{State, Target};
@@ -89,6 +89,7 @@ pub fn detect_config(follow: &board::Follow) -> DetectConfig {
         min_cells: follow.min_cells,
         decision_frames: u16::from(follow.decision_frames),
         max_fraction_permille: follow.max_fraction_permille,
+        warmup_frames: u16::from(follow.warmup_frames),
         ..DetectConfig::default()
     }
 }
@@ -105,6 +106,16 @@ pub fn control_config(follow: &board::Follow) -> ControlConfig {
         settle: Duration::from_millis(u64::from(follow.settle_ms)),
         return_after: Duration::from_secs(u64::from(follow.return_after_s)),
         manual_hold: Duration::from_secs(u64::from(follow.manual_hold_s)),
+        invert_pan: follow.invert[0],
+        invert_tilt: follow.invert[1],
+        guide: follow.guide.as_ref().map(|g| Guide {
+            center: g.center,
+            span: g.span,
+            interval: Duration::from_millis(u64::from(g.interval_ms)),
+            smoothing: g.smoothing,
+            deadband: g.deadband,
+            hold: Duration::from_millis(u64::from(g.hold_ms)),
+        }),
         ..ControlConfig::default()
     }
 }
@@ -381,10 +392,12 @@ impl Runtime {
         }
         let now = Instant::now();
 
-        let detecting = matches!(
-            self.controller.state(),
-            Ctl::Idle | Ctl::Tracking | Ctl::Disabled
-        );
+        // A guide sensor does not move with the head: always detect.
+        let detecting = self.settings.control.guide.is_some()
+            || matches!(
+                self.controller.state(),
+                Ctl::Idle | Ctl::Tracking | Ctl::Disabled
+            );
         let detection = if detecting {
             let detection = match self.detector.update(
                 usize::from(grid.cols),

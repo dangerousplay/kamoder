@@ -115,8 +115,9 @@ web_admin_password=
 # ONVIF (onvif, port 8000; discovery on udp 3702)
 # ---------------------------------------------------------------------------
 
-# The account NVRs (Home Assistant, Frigate, Agent DVR, ...) use. It is
-# separate from the web users. On first boot, if etc/onvif.secret does not
+# The account NVRs (Home Assistant, Frigate, Agent DVR, ...) use, for ONVIF
+# and for RTSP (rtsp://<camera>/vs0 in VLC). It is separate from the web
+# users: they cannot log in to RTSP. On first boot, if etc/onvif.secret does not
 # exist yet, init.sh moves these into it (`user:password`, mode 0600) and
 # blanks the password line below. Unlike the other passwords this one is
 # kept in plaintext in etc/onvif.secret: ONVIF's PasswordDigest login is
@@ -126,3 +127,14 @@ web_admin_password=
 # UI's settings page). onvif_user must not contain ':'.
 onvif_user=admin
 onvif_password=
+
+# ---------------------------------------------------------------------------
+# Picture orientation (camera service)
+# ---------------------------------------------------------------------------
+
+# Sensors (comma separated, 0 = "Camera 1" in the web UI) whose picture is
+# turned upside down / mirrored left to right, relative to the vendor
+# tuning's orientation. For a camera mounted upside down, set both.
+# Applies when the camera service starts (reboot, or restart it).
+CAMERA_FLIP=
+CAMERA_MIRROR=

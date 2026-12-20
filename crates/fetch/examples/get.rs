@@ -3,6 +3,10 @@
 //! ```text
 //! get <https-url> <dest> [rate-bytes-per-sec|0]
 //! ```
+//!
+//! Arguments are parsed by hand on purpose, the one exception to the
+//! workspace's clap rule: clap would add its own size to the binary this
+//! example exists to measure. It is never shipped.
 
 // Pulls in the `pthread_setname_np` shim the camera's uClibc lacks.
 extern crate os;

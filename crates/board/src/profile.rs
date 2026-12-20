@@ -256,6 +256,14 @@ pub struct Ptz {
     pub tilt: [f32; 2],
     #[serde(default = "default_steps_per_degree")]
     pub steps_per_degree: f32,
+    /// Image sensor (index in `video.sensors`) mounted on the moving head:
+    /// the one following watches. `None` = the first sensor.
+    #[serde(default)]
+    pub sensor: Option<u32>,
+    /// Re-home against the end stops every time the PTZ owner starts,
+    /// instead of trusting a remembered position (open-loop steppers drift).
+    #[serde(default)]
+    pub home_on_start: bool,
     /// Motion following (D-F5). Absent: the board does not follow; an empty
     /// `[ptz.follow]` turns it on with the defaults of [`Follow`].
     #[serde(default)]
@@ -305,6 +313,58 @@ pub struct Follow {
     pub max_fraction_permille: u16,
     /// Where to return to, `[pan, tilt]` degrees; `None` = the PTZ home.
     pub home: Option<[f32; 2]>,
+    /// `[pan, tilt]` run against the image at the sensor's tuning
+    /// orientation: `pan` set when increasing pan moves the view left, `tilt`
+    /// when increasing tilt moves it down. A `CAMERA_FLIP`/`CAMERA_MIRROR`
+    /// of the followed sensor is applied on top at run time.
+    pub invert: [bool; 2],
+    /// Grids after the head settles that only learn the new scene.
+    pub warmup_frames: u8,
+    /// Real-time following guided by a fixed sensor, `[ptz.follow.guide]`.
+    pub guide: Option<FollowGuide>,
+}
+
+/// `[ptz.follow.guide]`: detect on a fixed sensor (one the head does not
+/// carry) and turn each detection into an absolute head position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowGuide {
+    /// The fixed sensor (index in `video.sensors`).
+    pub sensor: u32,
+    /// Head `[pan, tilt]` that centres that sensor's frame centre, degrees.
+    pub center: [f32; 2],
+    /// Head degrees across that sensor's full width and height, signed
+    /// (left/top edge to right/bottom edge), at the sensor's tuning
+    /// orientation; `CAMERA_FLIP`/`CAMERA_MIRROR` are applied at run time.
+    pub span: [f32; 2],
+    /// Fewest milliseconds between two moves.
+    #[serde(default = "default_guide_interval_ms")]
+    pub interval_ms: u32,
+    /// Share of the way the goal moves toward each detection, (0, 1].
+    #[serde(default = "default_guide_smoothing")]
+    pub smoothing: f32,
+    /// Smallest goal change worth a move `[pan, tilt]`, degrees.
+    #[serde(default = "default_guide_deadband")]
+    pub deadband: [f32; 2],
+    /// Milliseconds a lost target keeps its smoothed goal.
+    #[serde(default = "default_guide_hold_ms")]
+    pub hold_ms: u32,
+}
+
+fn default_guide_deadband() -> [f32; 2] {
+    [2.0, 4.0]
+}
+
+fn default_guide_hold_ms() -> u32 {
+    1000
+}
+
+fn default_guide_interval_ms() -> u32 {
+    200
+}
+
+fn default_guide_smoothing() -> f32 {
+    0.6
 }
 
 impl Default for Follow {
@@ -323,6 +383,9 @@ impl Default for Follow {
             min_cells: 2,
             max_fraction_permille: 600,
             home: None,
+            invert: [false, false],
+            warmup_frames: 5,
+            guide: None,
         }
     }
 }
@@ -427,6 +490,15 @@ pub fn load(path: &Path) -> Result<Profile> {
 }
 
 impl Profile {
+    /// The sensor on the moving head: `ptz.sensor`, else the first video
+    /// sensor; `None` without a `[ptz]` table. The one rule ONVIF (which
+    /// profile carries PTZ), web (which view the PTZ page shows) and follow
+    /// share; on the AV100 only sensor 1 moves with the motor.
+    pub fn ptz_sensor(&self) -> Option<u32> {
+        let ptz = self.ptz.as_ref()?;
+        ptz.sensor.or_else(|| self.video.sensors.first().copied())
+    }
+
     /// Checks the rules serde cannot (BRD-04). Stops at the first violation.
     pub fn validate(&self) -> Result<(), Violation> {
         if self.name.trim().is_empty() {
@@ -443,6 +515,43 @@ impl Profile {
         }
         if let Some(ptz) = &self.ptz {
             ptz.validate()?;
+            if let Some(sensor) = ptz.sensor {
+                if !self.video.sensors.contains(&sensor) {
+                    return Err(violation(
+                        "ptz.sensor",
+                        format!("{sensor} is not in video.sensors"),
+                    ));
+                }
+            }
+            if let Some(guide) = ptz.follow.as_ref().and_then(|f| f.guide.as_ref()) {
+                const KEY: &str = "ptz.follow.guide";
+                if !self.video.sensors.contains(&guide.sensor) || Some(guide.sensor) == ptz.sensor {
+                    return Err(violation(
+                        format!("{KEY}.sensor"),
+                        format!(
+                            "{} must be a video sensor other than ptz.sensor",
+                            guide.sensor
+                        ),
+                    ));
+                }
+                let finite = guide
+                    .center
+                    .iter()
+                    .chain(&guide.span)
+                    .all(|v| v.is_finite());
+                if !finite || guide.span.contains(&0.0) {
+                    return Err(violation(
+                        format!("{KEY}.span"),
+                        "center and span must be finite, span non-zero",
+                    ));
+                }
+                if !(guide.smoothing > 0.0 && guide.smoothing <= 1.0) {
+                    return Err(violation(
+                        format!("{KEY}.smoothing"),
+                        format!("{} is outside (0, 1]", guide.smoothing),
+                    ));
+                }
+            }
         }
         if let Some(audio) = &self.audio {
             audio.validate()?;
@@ -776,6 +885,19 @@ tilt = [0, 70]
 
     fn parse(text: &str) -> Profile {
         toml::from_str(text).expect("parse")
+    }
+
+    #[test]
+    fn ptz_sensor_is_explicit_else_first_else_none() {
+        let first = parse(SAMPLE);
+        assert_eq!(first.ptz_sensor(), Some(0));
+        let mut explicit = parse(SAMPLE);
+        explicit.video.sensors = vec![0, 1];
+        explicit.ptz.as_mut().unwrap().sensor = Some(1);
+        assert_eq!(explicit.ptz_sensor(), Some(1));
+        let mut none = parse(SAMPLE);
+        none.ptz = None;
+        assert_eq!(none.ptz_sensor(), None);
     }
 
     /// Writes `text` as `<dir>/sample.toml` and loads it.

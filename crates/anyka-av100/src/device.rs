@@ -60,6 +60,10 @@ pub struct Options {
     pub channels: Vec<ChannelSpec>,
     /// Directory holding the device nodes (`/dev`).
     pub dev: PathBuf,
+    /// Turn the picture upside down, relative to the tuning's orientation.
+    pub flip: bool,
+    /// Mirror the picture left to right, relative to the tuning's orientation.
+    pub mirror: bool,
 }
 
 /// A shared memory mapping, unmapped on drop.
@@ -251,6 +255,15 @@ impl Sensor {
         }
         s.sensor_init(&sub.sensor_regs)?;
         s.isp_command(&sub.exposure())?;
+        if opts.flip || opts.mirror {
+            s.isp_command(&sub.orientation(opts.flip, opts.mirror))?;
+            tracing::info!(
+                index = n,
+                flip = opts.flip,
+                mirror = opts.mirror,
+                "picture orientation changed"
+            );
+        }
 
         let (w, h) = v4l2::cropcap(s.node(0)).map_err(s.fail("CROPCAP"))?;
         (s.width, s.height) = (w, h);

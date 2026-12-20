@@ -86,7 +86,14 @@ function RtspUrl({ cam }: { cam: CameraDetails }) {
   )
 }
 
-function CameraCard({ cam }: { cam: CameraDetails }) {
+function CameraCard({
+  cam,
+  onHead,
+}: {
+  cam: CameraDetails
+  /** This sensor rides the PTZ head (its view moves with pan/tilt). */
+  onHead: boolean
+}) {
   const l = cam.live
   return (
     <Card>
@@ -96,7 +103,10 @@ function CameraCard({ cam }: { cam: CameraDetails }) {
           <span className="font-mono">{cam.sensor}</span>
           {cam.bus ? ` · i2c ${cam.bus}` : ""}
         </CardDescription>
-        <CardAction>{stateBadge(l.state)}</CardAction>
+        <CardAction className="flex gap-1.5">
+          {onHead && <Badge variant="outline">moves with PTZ</Badge>}
+          {stateBadge(l.state)}
+        </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <SnapshotView
@@ -137,6 +147,10 @@ function CameraCard({ cam }: { cam: CameraDetails }) {
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">RTSP stream</span>
           <RtspUrl cam={cam} />
+          <p className="text-xs text-muted-foreground">
+            Log in with the ONVIF account (Settings → ONVIF credentials), not
+            a web user.
+          </p>
         </div>
       </CardContent>
     </Card>
@@ -146,6 +160,9 @@ function CameraCard({ cam }: { cam: CameraDetails }) {
 /** Each image sensor: live preview, measured frame rate, formats, RTSP URL. */
 export default function CamerasPage() {
   const cameras = usePolling(api.cameras, 1000)
+  // Once: which sensor rides the PTZ head. No PTZ (503) = no badge.
+  const ptz = usePolling(api.ptz, null)
+  const headSensor = ptz.data?.sensor
 
   if (!cameras.data) {
     return cameras.error ? (
@@ -165,7 +182,11 @@ export default function CamerasPage() {
       </div>
       <div className="grid items-start gap-4 lg:grid-cols-2">
         {cameras.data.map((cam) => (
-          <CameraCard key={cam.index} cam={cam} />
+          <CameraCard
+            key={cam.index}
+            cam={cam}
+            onHead={cam.index === headSensor}
+          />
         ))}
         {cameras.data.length === 0 && (
           <p className="text-sm text-muted-foreground">

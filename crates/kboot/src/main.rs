@@ -13,21 +13,13 @@ use kboot::guard::{self, Outcome};
 use kboot::{select, status, Error, Layout, Log};
 
 fn main() -> ExitCode {
-    let mut args = Vec::new();
-    for arg in std::env::args_os().skip(1) {
-        match arg.into_string() {
-            Ok(a) => args.push(a),
-            Err(a) => {
-                eprintln!("kboot: argument {a:?} is not UTF-8");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let cmd = match cli::parse(args) {
+    let cmd = match cli::parse(std::env::args_os()) {
         Ok(cmd) => cmd,
-        Err(msg) => {
-            eprintln!("kboot: {msg}\n\n{}", cli::USAGE);
-            return ExitCode::from(2);
+        Err(e) => {
+            // --help/--version go to stdout with status 0, usage errors to
+            // stderr with status 2 (the documented contract above).
+            let _ = e.print();
+            return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
         }
     };
     match run(cmd) {
@@ -54,11 +46,6 @@ fn emit(out: &str) -> Result<(), Error> {
 
 fn run(cmd: Command) -> Result<ExitCode, Error> {
     match cmd {
-        Command::Version => {
-            let build = option_env!("KAMODER_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-            emit(&format!("kboot {build}\n"))?;
-        }
-        Command::Help => emit(cli::USAGE)?,
         Command::Select { root } => {
             let layout = Layout::new(&root)?;
             let log = Log::new(layout.boot_log());

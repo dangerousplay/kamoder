@@ -112,6 +112,8 @@ pub fn options(
         dual,
         channels,
         dev: "/dev".into(),
+        flip: false,
+        mirror: false,
     };
     (opts, preview_index)
 }

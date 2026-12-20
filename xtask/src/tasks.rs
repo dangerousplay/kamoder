@@ -55,54 +55,16 @@ const DEMOS: &[&str] = &[
 /// `dist`/`sd`/`flash` flag that adds [`DEMOS`] and the SDK objects.
 pub(crate) const WITH_DEMOS: &str = "--with-demos";
 
-pub fn help() {
-    println!("Tasks:");
-    println!("  build [cargo args...]   cross-compile the workspace (release)");
-    println!("  check [cargo args...]   type-check without linking");
-    println!("  clippy [cargo args...]  lint, warnings denied");
-    println!("  fmt [--check]           format, or verify formatting");
-    println!("  test                    run host-side unit tests");
-    println!("  gen-onvif [--check]     regenerate crates/onvif-schema/src/generated from the vendored WSDL/XSD,");
-    println!("                          or verify the committed files are up to date");
-    println!("  deny                    cargo-deny: advisories, licences, bans, sources");
-    println!("  webui                   build the web admin UI (webui/, npm) into webui/dist");
-    println!(
-        "  dist [--with-demos]     build and stage dist/anyka_rust: vendor-free binaries, boards/,"
-    );
-    println!("                          www/ if webui is built, boot/ (kboot + its lib/sys, outside the slots);");
-    println!("                          --with-demos adds the SDK demos + SDK libs");
-    println!("  sd [--with-demos]       dist, strip, and assemble the SD card tree in dist/sdcard");
-    println!("  flash [--no-build] [--device /dev/sdXN] [--keep-mounted] [--with-demos]");
-    println!("                          sd, then mount the card (label ANYKA) and write it");
-    println!("                          sd/flash write the legacy tree and reset OTA A/B state: they delete");
-    println!("                          slots/, boot/sel.*, boot/last and update/ packages (keep update/state.json,");
-    println!("                          camera.conf, etc/, logs/, backup/, metrics/, media/)");
-    println!("  itest [--no-build] [-- pytest args]  system tests: the SD card on a simulated camera (labgrid)");
-    println!("  qemu <binary> [args...] run a staged binary under qemu-arm-static");
-    println!(
-        "  deploy <user@host:dir>  copy dist/anyka_rust over scp (legacy tree only: with A/B slots"
-    );
-    println!(
-        "                          active the camera boots its slot; use an OTA upload instead)"
-    );
-    crate::kup::help();
-    println!("  check-boards            load + validate boards/*.toml, fail on detection ties");
-    println!("  check-literals          fail on board literals (AV100, wlan0, /dev/venc...) in generic crates");
-    println!(
-        "  ci                      fmt --check, gen-onvif --check, check-boards, check-literals,"
-    );
-    println!("                          clippy, deny, test, build");
-    println!();
-    println!("Environment:");
-    println!("  {TOOLCHAIN_ENV}   rust toolchain to use (default {DEFAULT_TOOLCHAIN})");
-    println!(
-        "  {TOOLCHAIN_ENV_CROSS}        cross toolchain prefix (default {DEFAULT_CROSS_TOOLCHAIN})"
-    );
-    println!("  ANYKA_SD_DEVICE        partition for ./x flash (default /dev/disk/by-label/ANYKA)");
-    println!(
-        "  {SD_TREE_ENV}          SD card tree for ./x sd and ./x flash (default dist/sdcard)"
-    );
-    println!("  {VM_DIR_ENV}           qemu VM build output for ./x qemu and ./x itest (default tools/qemu-armv5/out)");
+/// The environment variables section of `./x --help`.
+pub fn environment_help() -> String {
+    format!(
+        "Environment:\n\
+         \x20 {TOOLCHAIN_ENV}   rust toolchain to use (default {DEFAULT_TOOLCHAIN})\n\
+         \x20 {TOOLCHAIN_ENV_CROSS}        cross toolchain prefix (default {DEFAULT_CROSS_TOOLCHAIN})\n\
+         \x20 ANYKA_SD_DEVICE        partition for ./x flash (default /dev/disk/by-label/ANYKA)\n\
+         \x20 {SD_TREE_ENV}          SD card tree for ./x sd and ./x flash (default dist/sdcard)\n\
+         \x20 {VM_DIR_ENV}           qemu VM build output for ./x qemu and ./x itest (default tools/qemu-armv5/out)"
+    )
 }
 
 /// Workspace root, i.e. the directory holding `Cargo.toml` and `./x`.
