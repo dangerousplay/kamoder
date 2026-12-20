@@ -56,9 +56,18 @@ struct Cli {
     /// camerad's motion grid socket.
     #[arg(long, default_value = video_proto::motion::DEFAULT_MOTION_SOCKET)]
     motion_socket: PathBuf,
-    /// Board sensor index to follow.
-    #[arg(long, default_value_t = 0)]
-    camera: u32,
+    /// Board sensor index to follow [default: the board's `ptz.sensor`,
+    /// else its first sensor].
+    #[arg(long)]
+    camera: Option<u32>,
+    /// Sensors whose picture camerad turns upside down (`CAMERA_FLIP` in
+    /// camera.conf); flipping the followed one reverses the tilt sense.
+    #[arg(long, value_delimiter = ',', env = "CAMERA_FLIP")]
+    flip: Vec<u32>,
+    /// Sensors whose picture camerad mirrors (`CAMERA_MIRROR`); mirroring
+    /// the followed one reverses the pan sense.
+    #[arg(long, value_delimiter = ',', env = "CAMERA_MIRROR")]
+    mirror: Vec<u32>,
     /// The PTZ owner's socket (onvif).
     #[arg(long, default_value = ptz_proto::DEFAULT_SOCKET)]
     ptz_socket: PathBuf,
@@ -90,12 +99,30 @@ fn run(cli: Cli) -> Result<()> {
         tracing::info!(board = %name, "the board has no [ptz.follow]; nothing to do");
         return Ok(());
     };
-    let settings = Settings {
+    let guide = follow.guide.as_ref().map(|g| g.sensor);
+    let camera = cli
+        .camera
+        .or(guide)
+        .or(profile.ptz.as_ref().and_then(|ptz| ptz.sensor))
+        .or(profile.video.sensors.first().copied())
+        .unwrap_or(0);
+    let mut settings = Settings {
         motion_socket: cli.motion_socket,
-        camera: cli.camera,
+        camera,
         ptz_socket: cli.ptz_socket,
         ..Settings::from_board(follow)
     };
+    settings.control.invert_pan ^= cli.mirror.contains(&camera);
+    settings.control.invert_tilt ^= cli.flip.contains(&camera);
+    if let Some(guide) = &mut settings.control.guide {
+        // Flipping/mirroring the guide's picture reverses its axes.
+        if cli.mirror.contains(&camera) {
+            guide.span[0] = -guide.span[0];
+        }
+        if cli.flip.contains(&camera) {
+            guide.span[1] = -guide.span[1];
+        }
+    }
     let store = (!cli.state.is_empty()).then(|| PathBuf::from(&cli.state));
     let enabled = store::initial(store.as_deref(), cli.enabled);
     tracing::info!(
@@ -104,6 +131,9 @@ fn run(cli: Cli) -> Result<()> {
         motion = %settings.motion_socket.display(),
         ptz = %settings.ptz_socket.display(),
         camera = settings.camera,
+        invert_pan = settings.control.invert_pan,
+        invert_tilt = settings.control.invert_tilt,
+        guide = ?settings.control.guide,
         "follow starting"
     );
     let shared = Shared::new(enabled, store);
@@ -155,7 +185,7 @@ mod cli_tests {
         assert_eq!(cli.state, "etc/follow.json");
         assert_eq!(cli.socket, "/tmp/kamoder-follow.sock");
         assert_eq!(cli.motion_socket, Path::new("/tmp/kamoder-motion.sock"));
-        assert_eq!(cli.camera, 0);
+        assert_eq!(cli.camera, None);
         assert_eq!(cli.ptz_socket, Path::new("/tmp/anyka-ptz.sock"));
     }
 

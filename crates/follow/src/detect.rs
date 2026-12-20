@@ -84,6 +84,11 @@ pub struct DetectConfig {
     /// More hot cells than this share of the grid (per mille) is a global
     /// change, not a subject.
     pub max_fraction_permille: u16,
+    /// Grids after a (re)seed that only raise the baseline to each cell's
+    /// peak and never detect: the ISP's 3D-NR energy stays high for a
+    /// while after the head stops, and the scene that just came into view
+    /// would otherwise read as motion and drag the head further.
+    pub warmup_frames: u16,
 }
 
 impl Default for DetectConfig {
@@ -95,6 +100,7 @@ impl Default for DetectConfig {
             min_cells: 2,
             decision_frames: 5,
             max_fraction_permille: 600,
+            warmup_frames: 5,
         }
     }
 }
@@ -151,6 +157,8 @@ pub struct Detector {
     stack: [u16; MAX_CELLS],
     /// Consecutive grids that had a blob.
     streak: u16,
+    /// Grids of warm-up left (see [`DetectConfig::warmup_frames`]).
+    warmup: u16,
     hot_count: u16,
 }
 
@@ -167,6 +175,7 @@ impl Detector {
             visited: [0; MAX_ROWS],
             stack: [0; MAX_CELLS],
             streak: 0,
+            warmup: 0,
             hot_count: 0,
         }
     }
@@ -216,6 +225,13 @@ impl Detector {
             self.seed(cells);
             return Ok(None);
         }
+        if self.warmup > 0 {
+            self.warmup -= 1;
+            for (bg, &cur) in self.baseline.iter_mut().zip(cells) {
+                *bg = (*bg).max(i32::from(cur) << BG_SHIFT);
+            }
+            return Ok(None);
+        }
 
         let hot = self.classify(cells);
         let limit = cells.len() as u32 * u32::from(self.config.max_fraction_permille) / 1000;
@@ -249,6 +265,7 @@ impl Detector {
         self.hot = [0; MAX_ROWS];
         self.hot_count = 0;
         self.streak = 0;
+        self.warmup = self.config.warmup_frames;
         self.seeded = true;
     }
 
@@ -396,8 +413,35 @@ mod tests {
 
     fn seeded() -> Detector {
         let mut d = Detector::new(DetectConfig::default());
-        assert_eq!(d.update(COLS, ROWS, &grid(&[])).unwrap(), None);
+        for _ in 0..=d.config().warmup_frames {
+            assert_eq!(d.update(COLS, ROWS, &grid(&[])).unwrap(), None);
+        }
         d
+    }
+
+    #[test]
+    fn warmup_absorbs_lingering_energy_after_a_reseed() {
+        let config = DetectConfig {
+            decision_frames: 1,
+            min_cells: 1,
+            ..DetectConfig::default()
+        };
+        let mut d = Detector::new(config);
+        d.update(COLS, ROWS, &grid(&[])).unwrap();
+        // The head just stopped: new scene energy at the right edge.
+        let mut edge = grid(&[]);
+        for row in 0..ROWS {
+            edge[row * COLS + COLS - 1] = BASE + 1500;
+        }
+        for _ in 0..config.warmup_frames {
+            assert_eq!(d.update(COLS, ROWS, &edge).unwrap(), None);
+        }
+        // Absorbed into the baseline: no target once warm-up ends.
+        assert_eq!(d.update(COLS, ROWS, &edge).unwrap(), None);
+        // A real subject elsewhere still is one.
+        let mut moving = edge.clone();
+        moving[5 * COLS + 5] = BASE + 1500;
+        assert!(d.update(COLS, ROWS, &moving).unwrap().is_some());
     }
 
     #[test]
@@ -528,6 +572,7 @@ mod tests {
             decision_frames: 1,
             min_cells: 1,
             k: 15, // effectively frozen baseline for this test
+            warmup_frames: 0,
             ..DetectConfig::default()
         };
         let mut d = Detector::new(config);
@@ -569,7 +614,10 @@ mod tests {
 
     #[test]
     fn smaller_grids_are_accepted() {
-        let mut d = Detector::new(DetectConfig::default());
+        let mut d = Detector::new(DetectConfig {
+            warmup_frames: 0,
+            ..DetectConfig::default()
+        });
         let (cols, rows) = (32, 16);
         d.update(cols, rows, &vec![BASE; cols * rows]).unwrap();
         let mut found = None;

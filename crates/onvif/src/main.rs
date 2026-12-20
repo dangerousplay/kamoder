@@ -231,6 +231,9 @@ fn serve(cli: Cli) -> Result<()> {
         let _context = runtime.enter();
         backend.map(ptz::Ptz::new)
     };
+    if let Some(motor) = &motor {
+        motor.go_to_start();
+    }
 
     let settings = service::Settings {
         port: cli.port,

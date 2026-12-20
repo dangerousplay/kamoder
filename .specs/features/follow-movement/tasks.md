@@ -53,3 +53,25 @@ T10,T12 → T13                    packaging (supervisor.toml), docs, ./x ci
 ## Outcome (2026-10-14)
 
 All T0–T13 implemented. Deviations: `Sensor::motion_grid` returns raw `MotionStat` (conversion in `Av100Session`); `serve_motion` lives in `camera::service`; camera skips the ISP read when no motion subscriber exists; follow closes the motion socket while disabled; runtime e2e tests use the real clock. Grid rate = camerad `--motion-hz` (default 10), board `follow.hz` not yet wired to camerad.
+
+## Follow-up (2026-11-01): hardware fixes, guided mode, vendor parity
+
+Done and deployed (FOL-19..23), verified on the live AV100:
+
+| ID | What | Where |
+|---|---|---|
+| H1 | Board `[ptz] sensor`, `home_on_start`; `[ptz.follow] invert`, `warmup_frames`, `[ptz.follow.guide]` | crates/board, boards/anyka-av100-ptz.toml |
+| H2 | Follow: sensor from board, invert XOR `CAMERA_FLIP`/`CAMERA_MIRROR`, detector warm-up, guided controller | crates/follow |
+| H3 | preset_motor: `home_on_start`, homing time = both axes, homing ends with goto (0,0) | crates/anyka-ptz |
+| H4 | onvif: `home_preset`, `go_to_start`, follow return → preset or centre | crates/onvif |
+| H5 | camerad `CAMERA_FLIP`/`CAMERA_MIRROR` (`AK_ISP_SET_FLIP_MIRROR`) | crates/anyka-av100, crates/camerad, tools/init.sh |
+
+Pending, vendor parity (FOL-24..27):
+
+| ID | What | Where | Depends | Done when / Tests |
+|---|---|---|---|---|
+| T14 | Re-measure tilt steps per frame height on sensor 1 (6- and 12-step moves, phase correlation; both directions for backlash) | live camera, FOLLOW-TRACKING §1.3 | — | measured value recorded; vendor 38 confirmed or refuted |
+| T15 | Board `[ptz.follow] lens_angle_deg`, `step_per_angle = [x, y]`, `gain` (defaults 72, [55, 38], 0.7) | crates/board | T14 | board tests; `./x check-boards` |
+| T16 | Relative mode: atan2 step formula (FOL-24) and default dead zone (FOL-25) replacing `fov_deg` linear map | crates/follow/src/control.rs | T15 | table tests reproducing the vendor numbers (e.g. dx = 160 px → steps for f = 440.4) |
+| T17 | Defaults: manual hold 2 s, return after 10 s, 30 min tracking cap (FOL-26) | crates/follow, crates/board | — | controller tests with injected time |
+| T18 | Live check: relative mode (no guide) and guided mode, 90 s each, compare move counts and aim | live camera | T16, T17 | results in FOLLOW-TRACKING §2 |

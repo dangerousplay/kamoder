@@ -200,7 +200,7 @@ The **driver has no angle concept.** The travel range on this unit is **H 0..175
 
 The earlier notes' figures of "H 4096 steps/360°, V 1393/139°" come from a different firmware or log and **do not match this module's units** [I].
 
-`motion_tracking_step_per_angle_x/y = 55/38` is used only by the floating-point motion-tracking code (0xef5f0…), and I did not decode what it means. **Calibrate degrees on hardware** by homing, running to 175 and measuring the angle [I].
+`motion_tracking_step_per_angle_x/y = 55/38` is used only by the floating-point motion-tracking code (0xef5f0…), and I did not decode what it means. **Calibrate degrees on hardware** by homing, running to 175 and measuring the angle [I]. Hardware measurements and the plan to recover that code are in `FOLLOW-TRACKING.md`.
 
 ---
 
@@ -252,5 +252,5 @@ nix::ioctl_write_ptr_bad!(pm_set_now_pos, 10, MotorArg);
 
 - **Where `device.config` lives.** On this firmware it is `/rom/device.config`. `auto_upgrade.sh` and `button_upgrade.sh` copy `custom_setting.ini` there, and the dumped copy (`firmware_dump/.../mtd7_ROM/rootfs/device.config`) holds the `motor_*` values listed in §3 [C]. It uses plain `key=value` lines with `#` comments. Nothing here shows that `ipc` reads that path rather than a copy [I].
 - **`run_status` right after a motion ioctl.** The `running_*` flags are set only by the timer tick, so a cmd 9 issued before the next tick can still read 0 for a move that has just started [I, from §2.2]. The backend waits at least `max(poll_interval, 3 ticks)` before its first poll.
-- **`run_status` during homing.** Unknown. §2.2 does not say whether homing sets `running_*` [I]. The backend therefore does not poll during homing. It waits the computed `(max(border)*10+40)*(load_ms+1)` ms first, then polls cmd 9 until it reads 0.
+- **`run_status` after homing.** Homing leaves `running_*` set: cmd 9 still read 1 at 15 s, with cmd 6 already at (0,0), and a zero-step cmd 5 did not clear it (live AV100, 2026-11-01) [C, hardware]. Only a completed absolute move clears it, which is why `ipc` follows homing with a goto. The backend waits the blind time (budgeted as both axes in sequence, `((H+4)+(V+4))*10*(load_ms+1)` ms ≈ 12.7 s), then issues cmd 5 `{flag 1, 0, 0}` and polls that goto to idle.
 - **Diagonal moves.** Two cmd 4 calls work: one for dir 0/1 and one for dir 2/3. The tick advances both axes, and cmd 4 only touches the counter and direction of the axis you name (§1 "Timer tick", §2 cmd 4) [C].

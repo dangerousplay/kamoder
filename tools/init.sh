@@ -204,6 +204,8 @@ load_settings() {
     NTP_INTERVAL=${NTP_INTERVAL:-}
     NTP_ENABLED=${NTP_ENABLED:-}
     FOLLOW_ENABLED=${FOLLOW_ENABLED:-}
+    CAMERA_FLIP=${CAMERA_FLIP:-}
+    CAMERA_MIRROR=${CAMERA_MIRROR:-}
     # shellcheck source=/dev/null
     [ -f "$CAMERA_CONF" ] && . "$CAMERA_CONF"
     return 0
@@ -369,6 +371,13 @@ export_env() {
     # UI (then etc/follow.json wins).
     if [ -n "$FOLLOW_ENABLED" ]; then
         export FOLLOW_ENABLED
+    fi
+    # Picture orientation per sensor, for the camera service.
+    if [ -n "$CAMERA_FLIP" ]; then
+        export CAMERA_FLIP
+    fi
+    if [ -n "$CAMERA_MIRROR" ]; then
+        export CAMERA_MIRROR
     fi
 }
 

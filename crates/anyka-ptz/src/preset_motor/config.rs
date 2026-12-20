@@ -58,6 +58,10 @@ pub struct PresetMotorConfig {
     /// is non-zero and inside the borders (it survives our restarts, and a
     /// vendor `ipc` that ran first leaves it homed).
     pub trust_driver_position: bool,
+    /// Home against the end stops at every open, whatever the driver or
+    /// the last-position file say: blind steppers lose steps, and a reset
+    /// at start keeps presets and limits honest.
+    pub home_on_start: bool,
     /// Step count of one continuous-move request (cmd 4). Must exceed both
     /// borders so a held pad always reaches the end stop.
     pub run_steps: i32,
@@ -93,6 +97,7 @@ impl Default for PresetMotorConfig {
             invert_tilt: false,
             position_path: None,
             trust_driver_position: true,
+            home_on_start: false,
             // What `ipc` uses for its continuous moves.
             run_steps: 3000,
             poll_interval: Duration::from_millis(100),
@@ -255,10 +260,12 @@ impl MotorSettings {
         self.step_time() * self.border[0].max(self.border[1]) as u32
     }
 
-    /// Homing drives `border + 4` steps blind on each axis, concurrently
-    /// (ABI doc §2.2); ≈ 9 s for 175 steps at `load_ms` 4.
+    /// Homing drives `border + 4` steps blind on each axis (ABI doc §2.2).
+    /// Budgeted as if the axes ran one after the other, which costs ≈ 4 s
+    /// of waiting if they are concurrent but never cuts homing short. ≈
+    /// 12.7 s for 175/70 at `load_ms` 4.
     pub(crate) fn homing_time(&self) -> Duration {
-        self.step_time() * (self.border[0].max(self.border[1]) + 4) as u32
+        self.step_time() * (self.border[0] + 4 + self.border[1] + 4) as u32
     }
 }
 
@@ -391,8 +398,9 @@ mod tests {
     #[test]
     fn timings_follow_the_driver_arithmetic() {
         let s = MotorSettings::default();
-        // (175 + 4) steps × 10 ticks × 5 ms.
-        assert_eq!(s.homing_time(), Duration::from_millis(8950));
+        // ((175 + 4) + (70 + 4)) steps × 10 ticks × 5 ms, one axis after
+        // the other.
+        assert_eq!(s.homing_time(), Duration::from_millis(12650));
         assert_eq!(s.travel_time(), Duration::from_millis(8750));
     }
 

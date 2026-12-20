@@ -65,6 +65,10 @@ const COMMANDS: [&[(u32, usize, usize)]; 24] = [
 pub const SET_SENSOR_FPS: u32 = 0x4004_497a;
 /// `AK_ISP_SET_AE_ATTR` (the 0x720-byte exposure struct of module 20).
 pub const SET_EXPOSURE: u32 = 0x8004_498a;
+/// `AK_ISP_SET_FLIP_MIRROR`: `{u32 flip, u32 mirror}`, absolute (non-zero =
+/// on). `ak_isp.ko` hands it to the sensor (SC2331 register 0x3221) and
+/// re-applies it on every STREAMON, so it survives capture restarts.
+pub const SET_FLIP_MIRROR: u32 = 0x4004_4979;
 /// `AK_ISP_SET_3D_NR_REF`: `{u32 width, u32 height}` of the 3D-NR reference.
 pub const SET_3D_NR_REF: u32 = 0x4004_4967;
 /// `AK_ISP_GET_3D_NR_STAT_INFO`: the 3D-NR motion statistics, read back
@@ -253,6 +257,28 @@ impl Subfile {
         out
     }
 
+    /// `(flip, mirror)` the MISC module (21) applies: the vendor's mounting
+    /// orientation for this sensor. `u16` fields at module bytes 22 and 24.
+    pub fn flip_mirror(&self) -> (bool, bool) {
+        let misc = &self.modules[21];
+        let on = |at| u16_at(misc, at).is_ok_and(|v| v != 0);
+        (on(22), on(24))
+    }
+
+    /// `SET_FLIP_MIRROR` turning the image `flip`/`mirror` relative to the
+    /// tuning's own orientation ([`Self::flip_mirror`]).
+    pub fn orientation(&self, flip: bool, mirror: bool) -> IspCommand {
+        let (f, m) = self.flip_mirror();
+        let data = [u32::from(f ^ flip), u32::from(m ^ mirror)]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        IspCommand {
+            cmd: SET_FLIP_MIRROR,
+            data,
+        }
+    }
+
     /// The exposure attributes sent after the sensor table.
     pub fn exposure(&self) -> IspCommand {
         let mut e = self.modules[20][4..4 + 0x720].to_vec();
@@ -329,6 +355,24 @@ pub(crate) mod tests {
         assert_eq!(cmds.last().unwrap().cmd, 0x4004_4977);
         let e = subs[0].exposure();
         assert_eq!(&e.data[0x3c..0x40], &(4512u32 * 15 / 100).to_le_bytes());
+    }
+
+    #[test]
+    fn orientation_is_relative_to_the_tuning() {
+        let mut sub = parse(&sample(&[0])).unwrap().remove(0);
+        // Mounted upside down: MISC flip = 1, mirror = 1 (like mipi0).
+        sub.modules[21][22..24].copy_from_slice(&1u16.to_le_bytes());
+        sub.modules[21][24..26].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(sub.flip_mirror(), (true, true));
+        let words = |c: IspCommand| {
+            assert_eq!(c.cmd, SET_FLIP_MIRROR);
+            [u32_at(&c.data, 0).unwrap(), u32_at(&c.data, 4).unwrap()]
+        };
+        assert_eq!(words(sub.orientation(false, false)), [1, 1]);
+        assert_eq!(words(sub.orientation(true, true)), [0, 0]);
+        assert_eq!(words(sub.orientation(true, false)), [0, 1]);
+        sub.modules[21][22..26].fill(0);
+        assert_eq!(words(sub.orientation(true, false)), [1, 0]);
     }
 
     #[test]

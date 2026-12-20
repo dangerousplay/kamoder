@@ -137,6 +137,10 @@ function CameraCard({ cam }: { cam: CameraDetails }) {
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">RTSP stream</span>
           <RtspUrl cam={cam} />
+          <p className="text-xs text-muted-foreground">
+            Log in with the ONVIF account (Settings → ONVIF credentials), not
+            a web user.
+          </p>
         </div>
       </CardContent>
     </Card>

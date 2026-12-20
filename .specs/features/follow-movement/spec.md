@@ -70,6 +70,49 @@ The AV100 PTZ camera can pan/tilt but only on command. Owners want it to follow 
 
 1. WHEN a target is acquired/lost THEN an ONVIF `tns1:VideoSource/MotionAlarm` event SHALL be raised (needs the Events service). (FOL-17)
 
+### P1: Hardware findings and fixes (2026-11-01) ⭐
+
+Measured on the live AV100; details in `docs/notes/FOLLOW-TRACKING.md`.
+
+1. The tracker SHALL watch the sensor named by the board (`[ptz] sensor`, the
+   one on the head; `1` on the AV100), not sensor 0, unless guided mode
+   applies. (FOL-19)
+2. Axis signs SHALL come from the board (`[ptz.follow] invert`, at the
+   sensor's tuning orientation), XORed at run time with `CAMERA_FLIP` /
+   `CAMERA_MIRROR` of the watched sensor. (FOL-20)
+3. After the head stops, detection SHALL wait `settle_ms` and then spend
+   `warmup_frames` grids only learning the new view (baseline raised to each
+   cell's peak), so the head's own motion is never a target. (FOL-21)
+4. WHEN a board names a fixed sensor (`[ptz.follow.guide]`: `sensor`,
+   `center`, `span`) THEN the tracker SHALL detect on that sensor and map the
+   target to an absolute head position (`center + offset · span`), sending
+   gotos at most every `interval_ms` while the head is still moving, with
+   smoothing, a per-axis `deadband` and `hold_ms` across short dropouts.
+   (FOL-22)
+5. The PTZ owner SHALL home against the end stops at every start when the
+   board sets `[ptz] home_on_start`, end homing with an absolute goto (the
+   driver leaves `run_status` set after cmd 7), then go to the preset named
+   `home` (else the first preset) if one exists. Follow's return-home SHALL
+   use that preset, else the centre of travel, never a mechanical re-home.
+   (FOL-23)
+
+### P2: Vendor parity (from the recovered `ipc` tracker)
+
+Recovered algorithm: `docs/notes/FOLLOW-TRACKING.md` §3.
+
+1. The relative mode SHALL compute steps as
+   `trunc(deg(atan2(gain · |offset_px|, f)) · step_per_angle / 100)`,
+   with `f = (W/2) / tan(lens_angle/2)`, gain 0.7, taking `lens_angle` and
+   `step_per_angle` from the board. (FOL-24)
+2. The default dead zone SHALL be `lens_angle · 0.1 · border / 360`
+   (× 0.5 on pan) when the board gives none. (FOL-25)
+3. The default manual hold SHALL be 2 s; the default return-home SHALL be
+   after 10 s without a target, plus a 30 min cap on continuous tracking.
+   (FOL-26)
+4. Tilt calibration SHALL be re-measured (vendor `step_per_angle_y = 38`
+   predicts ≈ 17 steps per frame height; measured ≈ 47) before FOL-24 is
+   applied to tilt. (FOL-27)
+
 ### P3: Person check on crop
 
 1. WHEN a target is acquired THEN an optional low-rate (≤ 1 Hz) classifier on a 96×96 luma crop MAY gate following to people only. Only if measured CPU allows. (FOL-18)
@@ -90,10 +133,14 @@ The AV100 PTZ camera can pan/tilt but only on command. Owners want it to follow 
 
 | ID | Story | Status |
 | --- | --- | --- |
-| FOL-01..03 | P1 Motion grid | Implemented (anyka-av100 `GET_3D_NR_STAT`/`Sensor::motion_grid`, camera sampler, camerad `/tmp/kamoder-motion.sock`); ioctl unverified on hardware |
+| FOL-01..03 | P1 Motion grid | Implemented (anyka-av100 `GET_3D_NR_STAT`/`Sensor::motion_grid`, camera sampler, camerad `/tmp/kamoder-motion.sock`); verified on hardware (grids arrive from both sensors) |
 | FOL-04..08 | P1 Detection | Implemented (`crates/follow/src/detect.rs`); thresholds untuned |
-| FOL-09..13 | P1 Control | Implemented (`crates/follow/src/control.rs`, runtime; ptz-proto `source`, onvif last-manual); PTZ never moved on hardware |
+| FOL-09..13 | P1 Control | Implemented (`crates/follow/src/control.rs`, runtime; ptz-proto `source`, onvif last-manual); verified on hardware 2026-11-01; manual hold default 60 s (vendor: 2 s, FOL-26) |
 | FOL-14..15 | P1 Config | Implemented (board `[ptz.follow]`, `etc/follow.json`, `FOLLOW_ENABLED` seed, `kamoder_follow_*`) |
 | FOL-16 | Web toggle (promoted to P1) | Implemented (`/api/follow`, PTZ page `FollowCard`); overlay of hot cells deferred |
 | FOL-17 | P2 ONVIF events | Pending |
-| FOL-18 | P3 Person check | Deferred |
+| FOL-18 | P3 Person check | Deferred. The vendor uses a person NN (`persondet.bin`) on the SVP accelerator; the model is not in the firmware and the SVP interface is closed. |
+| FOL-19..21 | P1 Hardware fixes | Implemented and verified live 2026-11-01 (board `ptz.sensor`, `follow.invert`, `warmup_frames`, `settle_ms = 1000`) |
+| FOL-22 | P1 Guided mode | Implemented and verified live 2026-11-01 (`[ptz.follow.guide]` center `[96, 5]`, span `[-32, 39]`, hand-fitted); 13 moves in 90 s on a seated person |
+| FOL-23 | P1 Homing / home preset | Implemented and verified live 2026-11-01 (`home_on_start`, goto finisher, `Ptz::home_preset`); no `home` preset saved on the unit yet |
+| FOL-24..27 | P2 Vendor parity | Pending (tasks T14–T18) |

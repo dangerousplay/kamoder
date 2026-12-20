@@ -16,7 +16,7 @@
 //!    * the module was already loaded and reports a non-zero in-range
 //!      position (it survives our restarts, and `ipc` homes it at boot);
 //!    * else the last-position file, if it was not left mid-move → cmd 10;
-//!    * else home (cmd 7): ≈ 9 s of blind grinding into the (0, 0) stops, in
+//!    * else home (cmd 7): ≈ 13 s of blind grinding into the (0, 0) stops, in
 //!      the background — `open` does not wait for it.
 //!
 //! # Threading
@@ -168,7 +168,16 @@ impl PresetMotor {
                 tracing::info!(?pos, "PTZ: position taken from the loaded driver")
             }
             Start::Restored(pos) => tracing::info!(?pos, "PTZ: position restored from file"),
-            Start::Homing => tracing::info!("PTZ: position unknown; homing (≈ 9 s)"),
+            Start::Homing => tracing::info!("PTZ: position unknown; homing (≈ 13 s)"),
+        }
+        let mut machine = machine;
+        if config.home_on_start && start != Start::Homing {
+            tracing::info!("PTZ: homing on start (≈ 13 s)");
+            machine.command(Command::Home);
+            // Start it now: a command queued before the worker's first step
+            // would replace it (latest wins), while one queued during
+            // homing waits for it to finish.
+            machine.step(Instant::now());
         }
         let steps_per_degree = [config.steps_per_degree_pan, config.steps_per_degree_tilt];
         let travel = Limits {
@@ -351,7 +360,7 @@ impl PtzBackend for PresetMotor {
         &self.presets
     }
 
-    /// Re-references against the (0, 0) hard stops: ≈ 9 s of blind travel
+    /// Re-references against the (0, 0) hard stops: ≈ 13 s of blind travel
     /// that cannot be interrupted. Commands issued meanwhile run afterwards.
     fn home(&self) -> Result<()> {
         self.shared.command(Command::Home);
@@ -608,6 +617,31 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let arg = dev.driver().log.last().unwrap().1;
         assert_eq!((arg.h_preset_step, arg.v_preset_step), (150, 0));
+    }
+
+    #[test]
+    fn home_on_start_homes_despite_a_saved_position() {
+        let dir = TempDir::new("pm-home-start");
+        std::fs::write(
+            dir.path().join("ptz-position.json"),
+            br#"{"version":1,"pan_steps":10,"tilt_steps":10,"moving":false}"#,
+        )
+        .unwrap();
+        let cfg = PresetMotorConfig {
+            border_pan_steps: Some(10),
+            border_tilt_steps: Some(5),
+            home_on_start: true,
+            ..config(&dir)
+        };
+        let (ptz, dev) = open(&dir, &cfg);
+        // Homing already started when open returns, so a command queued
+        // right away runs after it instead of replacing it.
+        assert_eq!(dev.driver().cmds().last(), Some(&Cmd::Home));
+        assert!(ptz.position().moving);
+        ptz.goto(5.0, 2.0).unwrap();
+        assert!(dev.driver().cmds().contains(&Cmd::Home));
+        dev.driver().tick(20);
+        drop(ptz);
     }
 
     #[test]

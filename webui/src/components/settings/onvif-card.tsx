@@ -39,7 +39,7 @@ export function OnvifCard({
     setPending(true)
     try {
       await api.setOnvifCredentials({ user, password })
-      toast.success("ONVIF credentials updated; the ONVIF service restarts")
+      toast.success("ONVIF credentials updated; ONVIF and RTSP restart")
       const pw = formRef.current?.elements.namedItem("onvif_password")
       if (pw instanceof HTMLInputElement) pw.value = ""
     } catch (err) {
@@ -54,8 +54,8 @@ export function OnvifCard({
       <CardHeader>
         <CardTitle>ONVIF credentials</CardTitle>
         <CardDescription>
-          The account NVRs (Home Assistant, Frigate…) use on port 8000. It is
-          not a web user. Both fields are required; the password is write-only.
+          The account NVRs (Home Assistant, Frigate…) and players (VLC) use for
+          ONVIF on port 8000 and RTSP. It is not a web user. Both fields are required; the password is write-only.
         </CardDescription>
       </CardHeader>
       <CardContent>

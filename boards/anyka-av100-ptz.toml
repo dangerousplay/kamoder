@@ -106,20 +106,38 @@ module = "/ipc/patch/ko/presetmotor.ko"
 pan = [0, 175]
 tilt = [0, 70]
 steps_per_degree = 1.0
+# Sensor 1 rides on the head; sensor 0 is the fixed one in the base
+# (live-checked 2026-11-01: only sensor 1's view changes when the head moves).
+sensor = 1
+# The steppers are blind and lose steps; grind into the stops at every start,
+# then onvif moves to the "home" preset (or the first preset) if one exists.
+home_on_start = true
 
 # Motion following (only boards with a [ptz] head get this table). Every key
 # is optional and an empty table enables following with the built-in
 # defaults; delete the table to turn the feature off for this board. The
 # values below are those defaults, written out to be tuned on hardware:
-# fov_deg was never measured on this unit, and t_on/t_off are in the ISP's
-# u16 per-cell motion-energy units.
+# t_on/t_off are in the ISP's u16 per-cell motion-energy units.
+#
+# Measured 2026-11-01 on sensor 1 (640x360 snapshots, phase correlation over a
+# 6-step move): one pan step shifts the picture ~16 px, one tilt step ~7.7 px,
+# so a frame spans ~40 pan steps and ~47 tilt steps. With steps_per_degree =
+# 1.0 the "degrees" below are those steps. At the tuning's orientation,
+# raising pan moves the view right and raising tilt moves it down, hence
+# invert = [false, true]; CAMERA_FLIP/CAMERA_MIRROR of sensor 1 are applied
+# on top by follow itself.
 [ptz.follow]
 hz = 10
 dead_zone_permille = [300, 400]
 max_step_deg = 15.0
-fov_deg = [90.0, 50.0]
-decision_frames = 5
-settle_ms = 300
+fov_deg = [40.0, 47.0]
+invert = [false, true]
+# 3 grids at 10 Hz: 0.3 s from first sight to the first move.
+decision_frames = 3
+# The ISP's 3D-NR energy lingers after the head stops; wait, then let the
+# detector learn the new view before it may pick a target again.
+settle_ms = 1000
+warmup_frames = 5
 return_after_s = 15
 manual_hold_s = 60
 t_on = 600
@@ -127,3 +145,20 @@ t_off = 300
 min_cells = 2
 max_fraction_permille = 600
 # home = [87.5, 35.0]   # unset = return to the PTZ home
+
+# Real-time following: detect on the fixed sensor 0, which the head's motion
+# never disturbs, and send absolute head positions while the head is still
+# moving (no stop-settle-detect cycle). Mapped 2026-11-01 by sweeping the head
+# and matching sensor 1's view against sensor 0's: sensor 0's centre is the
+# head at pan ~96, tilt ~5; sensor 0 is ~1.2x narrower than sensor 1, so its
+# width spans ~32 pan steps and its height ~39 tilt steps. span is at sensor
+# 0's tuning orientation (its MISC already sets flip and mirror; the picture
+# reads correctly with CAMERA_FLIP containing 0 and CAMERA_MIRROR not), and
+# follow applies CAMERA_FLIP/CAMERA_MIRROR itself. Rough visual fit: retune
+# center/span if the head lands consistently beside the subject.
+[ptz.follow.guide]
+sensor = 0
+center = [96.0, 5.0]
+span = [-32.0, 39.0]
+interval_ms = 200
+smoothing = 0.6

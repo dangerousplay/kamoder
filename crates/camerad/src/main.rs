@@ -78,6 +78,22 @@ struct Common {
     /// Preview (sub channel) size, when there is no stream.
     #[arg(long, default_value = "640x360", value_parser = parse_size)]
     preview: Size,
+    /// Sensors (comma separated) whose picture is turned upside down,
+    /// relative to the ISP tuning's mounting orientation.
+    #[arg(long, value_delimiter = ',', env = "CAMERA_FLIP")]
+    flip: Vec<u32>,
+    /// Sensors (comma separated) whose picture is mirrored left to right,
+    /// relative to the ISP tuning's mounting orientation.
+    #[arg(long, value_delimiter = ',', env = "CAMERA_MIRROR")]
+    mirror: Vec<u32>,
+}
+
+impl Common {
+    /// The user's orientation for sensor `index`.
+    fn orient(&self, opts: &mut device::Options, index: u32) {
+        opts.flip = self.flip.contains(&index);
+        opts.mirror = self.mirror.contains(&index);
+    }
 }
 
 #[derive(Args, Debug)]
@@ -231,7 +247,8 @@ fn probe(p: Probe) -> Result<()> {
             Some(c) => c.clone(),
             None => conf_for(&conf_dir, index)?,
         };
-        let (opts, c) = anyka_av100::options(index, conf, dual, p.common.main.0, preview);
+        let (mut opts, c) = anyka_av100::options(index, conf, dual, p.common.main.0, preview);
+        p.common.orient(&mut opts, index);
         ch = if p.from_main { 0 } else { c };
         sensors.push(Sensor::open(&opts)?);
     }
@@ -469,13 +486,9 @@ fn serve_av100(
                 .ok_or_else(|| eyre!("--preview cannot be off"))?,
         };
         let conf = conf_for(&conf_dir, index)?;
-        sensors.push(anyka_av100::options(
-            index,
-            conf,
-            dual,
-            s.common.main.0,
-            preview,
-        ));
+        let (mut opts, c) = anyka_av100::options(index, conf, dual, s.common.main.0, preview);
+        s.common.orient(&mut opts, index);
+        sensors.push((opts, c));
     }
     run(Av100Backend::new(sensors), encoders, &indices, opts, app)
 }

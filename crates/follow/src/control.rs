@@ -73,6 +73,41 @@ pub struct ControlConfig {
     pub return_after: Duration,
     /// Time a manual PTZ command suspends tracking.
     pub manual_hold: Duration,
+    /// Guided mode: detections come from a fixed sensor; see [`Guide`].
+    pub guide: Option<Guide>,
+}
+
+/// Guided (real-time) following: the detector watches a **fixed** sensor,
+/// which the head's own motion never disturbs, so there is no settling and
+/// no re-seeding. Each detection maps straight to an absolute head position,
+/// re-sent while the head is still travelling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guide {
+    /// Head `[pan, tilt]` that centres the fixed sensor's frame centre.
+    pub center: [f32; 2],
+    /// Head degrees across the fixed sensor's full width / height, signed:
+    /// the change from the left/top edge to the right/bottom edge.
+    pub span: [f32; 2],
+    /// Fewest time between two gotos.
+    pub interval: Duration,
+    /// Share of the way the smoothed goal moves toward each new detection
+    /// (1.0 = no smoothing).
+    pub smoothing: f32,
+    /// Per-axis change of goal below which nothing is sent `[pan, tilt]`:
+    /// the blob's centroid wanders (head vs body), most of all vertically.
+    pub deadband: [f32; 2],
+    /// A target lost for less than this keeps its smoothed goal.
+    pub hold: Duration,
+}
+
+impl Guide {
+    /// The head goal for a detection, before clamping.
+    pub fn goal(&self, target: &Detection) -> [f32; 2] {
+        let at = |v: u16, axis: usize| {
+            self.center[axis] + (f32::from(v.min(1000)) - 500.0) / 1000.0 * self.span[axis]
+        };
+        [at(target.cx_permille, 0), at(target.cy_permille, 1)]
+    }
 }
 
 impl Default for ControlConfig {
@@ -90,6 +125,7 @@ impl Default for ControlConfig {
             settle: Duration::from_millis(300),
             return_after: Duration::from_secs(15),
             manual_hold: Duration::from_secs(60),
+            guide: None,
         }
     }
 }
@@ -169,6 +205,9 @@ pub struct Controller {
     last_seen: Option<Instant>,
     /// `GoHome` already sent since the last target.
     homed: bool,
+    /// Guided mode: the smoothed goal and the last goto sent, with its time.
+    goal: Option<[f32; 2]>,
+    sent: Option<([f32; 2], Instant)>,
 }
 
 impl Controller {
@@ -180,6 +219,8 @@ impl Controller {
             state: State::Idle,
             last_seen: None,
             homed: false,
+            goal: None,
+            sent: None,
         }
     }
 
@@ -228,6 +269,9 @@ impl Controller {
             }
             self.restart(now);
             return Action::Reseed;
+        }
+        if let Some(guide) = self.config.guide {
+            return self.guided(&guide, input, now);
         }
 
         match self.state {
@@ -284,6 +328,84 @@ impl Controller {
         self.state = State::Idle;
         self.last_seen = Some(now);
         self.homed = false;
+        self.goal = None;
+        self.sent = None;
+    }
+
+    /// Guided mode: absolute goals from the fixed sensor, sent while the
+    /// head moves; the head's motion never blinds the detector.
+    fn guided(&mut self, guide: &Guide, input: &Input, now: Instant) -> Action {
+        let last_seen = *self.last_seen.get_or_insert(now);
+        let Some(target) = input.detection else {
+            if now.saturating_duration_since(last_seen) >= guide.hold {
+                self.goal = None;
+            }
+            if matches!(self.state, State::Returning { .. }) {
+                if input.position.moving {
+                    return Action::None;
+                }
+                self.state = State::Idle;
+            }
+            if self.state == State::Tracking {
+                self.state = State::Idle;
+            }
+            if !self.homed && now.saturating_duration_since(last_seen) >= self.config.return_after {
+                self.homed = true;
+                self.sent = None;
+                self.state = State::Returning {
+                    until: now + self.config.settle,
+                };
+                return Action::GoHome;
+            }
+            return Action::None;
+        };
+        self.last_seen = Some(now);
+        self.homed = false;
+        self.state = State::Tracking;
+
+        let raw = guide.goal(&target);
+        let goal = match self.goal {
+            Some(g) => [
+                g[0] + (raw[0] - g[0]) * guide.smoothing,
+                g[1] + (raw[1] - g[1]) * guide.smoothing,
+            ],
+            None => raw,
+        };
+        self.goal = Some(goal);
+        let l = &input.limits;
+        let goal = [
+            goal[0].clamp(l.pan_min_deg, l.pan_max_deg),
+            goal[1].clamp(l.tilt_min_deg, l.tilt_max_deg),
+        ];
+        let reference = match self.sent {
+            Some((_, at)) if now.saturating_duration_since(at) < guide.interval => {
+                return Action::None;
+            }
+            Some((sent, _)) => sent,
+            None => [input.position.pan_deg, input.position.tilt_deg],
+        };
+        // Each axis keeps its last goal until it moves past its deadband.
+        let band = |axis: usize| guide.deadband[axis].max(self.config.min_step_deg);
+        let goal = [
+            if (goal[0] - reference[0]).abs() >= band(0) {
+                goal[0]
+            } else {
+                reference[0]
+            },
+            if (goal[1] - reference[1]).abs() >= band(1) {
+                goal[1]
+            } else {
+                reference[1]
+            },
+        ];
+        if goal == reference {
+            return Action::None;
+        }
+        self.sent = Some((goal, now));
+        Action::Goto {
+            pan_deg: goal[0],
+            tilt_deg: goal[1],
+        }
     }
 
     fn extend_settling(&mut self, now: Instant) {
@@ -384,6 +506,100 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    fn guided() -> Controller {
+        Controller::new(ControlConfig {
+            guide: Some(Guide {
+                center: [100.0, 20.0],
+                span: [-40.0, -30.0],
+                interval: ms(200),
+                smoothing: 1.0,
+                deadband: [1.0, 1.0],
+                hold: ms(1000),
+            }),
+            ..ControlConfig::default()
+        })
+    }
+
+    fn goto(action: Action) -> (f32, f32) {
+        match action {
+            Action::Goto { pan_deg, tilt_deg } => (pan_deg, tilt_deg),
+            other => panic!("expected a goto, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn guided_maps_the_fixed_view_to_absolute_goals_while_moving() {
+        let mut c = guided();
+        let t0 = Instant::now();
+        // Right of the guide's centre → lower pan; low in it → lower tilt.
+        let (pan, tilt) = goto(c.decide(&input(target(750, 800), 50.0, 50.0, false), t0));
+        assert!(
+            (pan - 90.0).abs() < 0.01 && (tilt - 11.0).abs() < 0.01,
+            "{pan} {tilt}"
+        );
+        assert_eq!(c.state(), State::Tracking, "no settling in guided mode");
+        // Within the interval nothing is re-sent, even for a new goal.
+        assert_eq!(
+            c.decide(&input(target(250, 500), 60.0, 40.0, true), t0 + ms(100)),
+            Action::None
+        );
+        // After it, a new goal goes out although the head is still moving.
+        let (pan, _) = goto(c.decide(&input(target(250, 500), 70.0, 30.0, true), t0 + ms(250)));
+        assert!((pan - 110.0).abs() < 0.01);
+        // The same goal again is not re-sent.
+        assert_eq!(
+            c.decide(&input(target(250, 500), 80.0, 25.0, true), t0 + ms(500)),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn guided_deadband_holds_each_axis_and_short_gaps_keep_the_goal() {
+        let mut c = guided();
+        if let Some(g) = &mut c.config.guide {
+            g.deadband = [2.0, 4.0];
+            g.smoothing = 0.5;
+        }
+        let t0 = Instant::now();
+        let (pan, tilt) = goto(c.decide(&input(target(500, 500), 0.0, 0.0, false), t0));
+        assert_eq!((pan, tilt), (100.0, 20.0));
+        // Raw goal pan 90 / tilt 17 → smoothed 95 / 18.5: pan moves, tilt
+        // (1.5 < 4) holds.
+        let (pan, tilt) = goto(c.decide(&input(target(750, 600), 100.0, 20.0, true), t0 + ms(300)));
+        assert_eq!((pan, tilt), (95.0, 20.0));
+        // A gap shorter than `hold` keeps the smoothed goal...
+        assert_eq!(
+            c.decide(&input(None, 95.0, 20.0, false), t0 + ms(600)),
+            Action::None
+        );
+        let (pan, _) = goto(c.decide(&input(target(750, 600), 95.0, 20.0, false), t0 + ms(900)));
+        assert_eq!(pan, 92.5, "smoothing continued across the gap");
+    }
+
+    #[test]
+    fn guided_clamps_and_returns_home_without_a_target() {
+        let mut c = guided();
+        let t0 = Instant::now();
+        let (pan, _) = goto(c.decide(&input(target(0, 500), 100.0, 20.0, false), t0));
+        assert!((pan - 120.0).abs() < 0.01);
+        let (_, tilt) = goto(c.decide(&input(target(500, 0), 100.0, 20.0, false), t0 + ms(300)));
+        assert!((tilt - 35.0).abs() < 0.01);
+        let later = t0 + ControlConfig::default().return_after + ms(400);
+        assert_eq!(
+            c.decide(&input(None, 100.0, 35.0, false), later),
+            Action::GoHome
+        );
+        assert_eq!(
+            c.decide(&input(None, 100.0, 35.0, true), later + ms(100)),
+            Action::None
+        );
+        // A target during the return wins at once.
+        assert!(matches!(
+            c.decide(&input(target(500, 500), 90.0, 30.0, true), later + ms(200)),
+            Action::Goto { .. }
+        ));
     }
 
     #[test]

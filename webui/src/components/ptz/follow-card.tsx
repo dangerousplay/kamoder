@@ -129,6 +129,12 @@ export function FollowCard() {
                 Enabled, but the motion grid or the PTZ service is missing.
               </p>
             )}
+            {data.state === "paused" && (
+              <p className="text-xs text-muted-foreground">
+                Waiting after a manual PTZ move (web or ONVIF); following
+                resumes about a minute after the last one.
+              </p>
+            )}
           </>
         )}
       </CardContent>

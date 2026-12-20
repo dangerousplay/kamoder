@@ -418,6 +418,16 @@ impl Machine {
             | Phase::Stopping { deadline }
             | Phase::Homing { deadline, .. } => Some(deadline),
         };
+        if matches!(self.phase, Phase::Homing { .. }) {
+            // Homing clears reset_flag but never running_*, and a zero-step
+            // cmd 5 does not either: cmd 9 reads "running" until an absolute
+            // move completes (live AV100, 2026-11-01). So end homing the way
+            // the vendor ipc does, with a goto, here to (0, 0) where homing
+            // left the head; issued while homing still runs, the driver
+            // defers it. A command held during homing follows at once.
+            self.apply(Command::Goto([0, 0]), now);
+            return;
+        }
         if now < self.next_poll {
             return;
         }
@@ -654,8 +664,19 @@ mod tests {
         m.step(t);
         let d = dev.driver();
         let tail: Vec<_> = d.cmds()[n..].to_vec();
-        assert_eq!(tail, vec![Cmd::GetStatus, Cmd::GetPos, Cmd::RunToPos]);
-        assert_eq!(d.log.last().unwrap().1.preset_flag, 1);
+        // A goto to (0, 0) ends homing (its completion clears `running`),
+        // then the held goto replaces it.
+        assert_eq!(tail, vec![Cmd::RunToPos, Cmd::RunToPos]);
+        let first = d.log[d.log.len() - 2].1;
+        assert_eq!(
+            (first.preset_flag, first.h_preset_step, first.v_preset_step),
+            (1, 0, 0)
+        );
+        let held = d.log.last().unwrap().1;
+        assert_eq!(
+            (held.preset_flag, held.h_preset_step, held.v_preset_step),
+            (1, 100, 30)
+        );
         drop(d);
         assert_eq!(m.position(t).0, [0, 0], "homed position read back");
     }
@@ -898,6 +919,15 @@ mod tests {
         assert_eq!((arg.h_border, arg.v_border), (175, 70));
         assert_eq!(wake, Some(r.t + MotorSettings::default().homing_time()));
         r.run(MotorSettings::default().homing_time());
+        // Homing leaves `running` set; a goto to (0, 0) clears it.
+        assert_eq!(r.cmds().last(), Some(&Cmd::RunToPos));
+        let arg = r.last_arg();
+        assert_eq!(
+            (arg.preset_flag, arg.h_preset_step, arg.v_preset_step),
+            (1, 0, 0)
+        );
+        assert!(!r.m.is_idle());
+        r.run(Duration::from_millis(500));
         assert!(r.m.is_idle());
         assert_eq!(r.saved(), Some([0, 0]));
     }
