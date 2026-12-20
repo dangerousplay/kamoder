@@ -592,3 +592,24 @@ Verified with `pcm-probe` (vendor `ipc` not running):
 - Gain table (register `0x9c` bits 22:18): index 0..5 → 0x10, 8, 4, 2, 1, 0;
   SDK says 0 = mute, 6 = max. Source is a bitmask: 4 = DAC → output,
   2 = line-in bypass, 1 = mic bypass, 0 = mute.
+
+## 12. PTZ on the head sensor's profile only (2026-12-20)
+
+Deployed `onvif`, `web`, `follow` and `www/` (clap-and-ptz-head T8–T10)
+by hot-swapping one service at a time (`kill -STOP`, rename `*.new`,
+`kill -9`; the supervisor restarted each). `camera` was not touched, so
+`/dev/venc` stayed open.
+
+- `GetProfiles` now lists `Profile_vs0` without and `Profile_vs1` with
+  `ptz_config`. `GetStatus` still answers on both tokens (lenient tokens
+  for NVRs set up earlier).
+- `RelativeMove` x = +0.4 on `Profile_vs1` panned the head 0° → 35°.
+  Mean absolute pixel difference between 640×360 snapshots taken before
+  and after: sensor 1 58.3, sensor 0 4.3. Sensor 1's view moves and
+  sensor 0's does not, which confirms the 2026-11-01 finding that `da83fca`
+  contradicted. The head was moved back afterwards.
+- Restarting `onvif` re-homes the motor (about 13 s) from the saved
+  position file.
+- The card still runs the legacy tree (no `boot/`, no slots), so the
+  clap-based `kboot` is not on the camera. It ships with the first OTA
+  package.
