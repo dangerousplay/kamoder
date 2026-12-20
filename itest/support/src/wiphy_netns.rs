@@ -163,13 +163,20 @@ fn move_wiphy(wiphy: u32, pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// Moves the wireless PHY behind `interface` into the network namespace of
+/// process `pid`. Usage errors exit 2, runtime failures 1.
+#[derive(Debug, clap::Parser)]
+#[command(name = "wiphy-netns")]
+struct Cli {
+    /// Wireless interface whose PHY moves, e.g. `wlan1`.
+    interface: String,
+    /// Process whose network namespace receives the PHY.
+    pid: u32,
+}
+
 fn main() {
-    let argv: Vec<String> = std::env::args().collect();
-    if argv.len() != 3 {
-        eprintln!("usage: wiphy-netns <interface> <pid>");
-        std::process::exit(2);
-    }
-    let index_path = format!("/sys/class/net/{}/phy80211/index", argv[1]);
+    let cli = <Cli as clap::Parser>::parse();
+    let index_path = format!("/sys/class/net/{}/phy80211/index", cli.interface);
     let wiphy: u32 = match std::fs::read_to_string(&index_path).map(|s| s.trim().parse()) {
         Ok(Ok(index)) => index,
         _ => {
@@ -177,14 +184,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let Ok(pid) = argv[2].parse::<u32>() else {
-        eprintln!("wiphy-netns: bad pid {}", argv[2]);
-        std::process::exit(2);
-    };
+    let pid = cli.pid;
     if let Err(error) = move_wiphy(wiphy, pid) {
         eprintln!(
             "wiphy-netns: moving phy{wiphy} ({}) to pid {pid}: {error}",
-            argv[1]
+            cli.interface
         );
         std::process::exit(1);
     }
@@ -210,6 +214,17 @@ mod tests {
         assert_eq!(msg[16], CTRL_CMD_GETFAMILY);
         assert_eq!(u16_at(&msg, 20), 12); // nla_len
         assert_eq!(u16_at(&msg, 22), CTRL_ATTR_FAMILY_NAME);
+    }
+
+    #[test]
+    fn cli_takes_interface_and_pid() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["wiphy-netns", "wlan1", "42"]).unwrap();
+        assert_eq!(cli.interface, "wlan1");
+        assert_eq!(cli.pid, 42);
+        let bad = Cli::try_parse_from(["wiphy-netns", "wlan1", "x"]).unwrap_err();
+        assert_eq!(bad.exit_code(), 2);
+        assert!(Cli::try_parse_from(["wiphy-netns", "wlan1"]).is_err());
     }
 
     #[test]
