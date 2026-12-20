@@ -202,7 +202,13 @@ impl Pty {
         let flags = fcntl(&fd, FcntlArg::F_GETFL).context(NonBlockingSnafu)?;
         let flags = OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK;
         fcntl(&fd, FcntlArg::F_SETFL(flags)).context(NonBlockingSnafu)?;
-        let fd = AsyncFd::new(fd).context(RegisterSnafu)?;
+        // SAFETY: `fd` is an `OwnedFd` that moves into the `AsyncFd`: it is a
+        // valid open descriptor, nothing else can close it, and `as_raw_fd()`
+        // returns the same number until the `AsyncFd` drops it (tokio's
+        // `register` contract; `AsyncFd::new` is deprecated as unsound).
+        let fd = unsafe { AsyncFd::register(fd) }
+            .map_err(std::io::Error::from)
+            .context(RegisterSnafu)?;
         Ok(PtyIo(Arc::new(fd)))
     }
 
