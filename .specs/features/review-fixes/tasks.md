@@ -198,13 +198,13 @@
 ### T13: Cap OTA downloads and check boot-shim files before install
 
 **What**: M11: size cap on download; staged kboot `--version` + `sh -n config.sh` before rename.
-**Where**: `crates/ota/src/service/mod.rs`, `crates/ota/src/shim.rs`
+**Where**: `crates/ota/src/service/mod.rs`, `crates/ota/src/shim.rs`, `crates/fetch/src/download.rs`
 **Depends on**: none
 **Done when**:
 
 - [ ] tests: oversize body aborts; failing kboot.new aborts shim install
 
-**Gate**: ota
+**Gate**: `./x test -p ota -p fetch`
 **Status**: Pending
 
 ---

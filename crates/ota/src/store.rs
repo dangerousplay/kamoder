@@ -51,6 +51,8 @@ pub(crate) const COPY_BUF: usize = 64 * 1024;
 pub enum Error {
     #[snafu(display("{source}"))]
     Kup { source: kup::Error },
+    #[snafu(display("boot shim {path:?} failed its check before install: {reason}"))]
+    ShimCheck { path: String, reason: String },
     #[snafu(display("{action} {}: {source}", path.display()))]
     Io {
         action: &'static str,

@@ -17,6 +17,11 @@
 //! [`shim`], [`mtd`] (backends), [`progress`]; [`service`] is the `update`
 //! service (async, tokio) built on them.
 
+/// Largest update package downloaded, bytes: the same bound as the web
+/// upload (`web::update::UPLOAD_LIMIT`). A release is far below it; a server
+/// that streams more is cut off before it fills the card.
+pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+
 pub mod kup;
 pub mod layout;
 pub mod mtd;

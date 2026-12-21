@@ -222,6 +222,18 @@ impl Fetcher {
             }
         }
 
+        let max = self.config().max_download_bytes;
+        if let (Some(max), Some(total)) = (max, total) {
+            if total > max {
+                drop(file);
+                discard(&part).await;
+                return Err(Error::TooLarge {
+                    url: final_url,
+                    max,
+                });
+            }
+        }
+
         progress(Progress {
             downloaded: have,
             total,
@@ -231,6 +243,14 @@ impl Fetcher {
             let Some(mut body) = body else { return Ok(()) };
             while let Some(chunk) = self.next_chunk(&final_url, &mut body).await? {
                 let len = chunk.len() as u64;
+                if let Some(max) = max {
+                    if have + len > max {
+                        return Err(Error::TooLarge {
+                            url: final_url.clone(),
+                            max,
+                        });
+                    }
+                }
                 if let Some(exp) = expected {
                     if have + len > exp.size {
                         return Err(Error::SizeMismatch {
@@ -253,7 +273,7 @@ impl Fetcher {
         // Whatever was written must reach the file before a retry re-hashes it.
         let flushed = file.flush().await.map_err(io);
         if let Err(e) = streamed {
-            if matches!(e, Error::SizeMismatch { .. }) {
+            if matches!(e, Error::SizeMismatch { .. } | Error::TooLarge { .. }) {
                 drop(file);
                 discard(&part).await;
             }

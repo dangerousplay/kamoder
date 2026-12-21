@@ -525,7 +525,10 @@ impl<S: Source> Service<S> {
         let update_dir = self.config.layout.update_dir();
         let name = kup_name(&available.version);
         let dest = update_dir.join(&name);
-        if let Some(size) = available.size {
+        // Unknown size: plan for the largest package the download accepts
+        // (fetch stops at MAX_PACKAGE_BYTES, announced or not).
+        {
+            let size = available.size.unwrap_or(crate::MAX_PACKAGE_BYTES);
             let free = crate::sd::free_space(&update_dir)
                 .map_err(|e| OpError::new(code::INTERNAL, e.to_string()))?;
             let need = size.saturating_mul(2);
