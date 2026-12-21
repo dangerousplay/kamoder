@@ -537,12 +537,22 @@ fn run<B: Backend + 'static>(
     app: App,
 ) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
+    // Set when the capture thread ends for any reason, panics included
+    // (the guard drops while unwinding).
+    let capture_done = Arc::new(AtomicBool::new(false));
     let cameras = cameras_for(indices);
     let worker = {
-        let (cameras, stop) = (cameras.clone(), Arc::clone(&stop));
+        let (cameras, stop, done) = (
+            cameras.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&capture_done),
+        );
         std::thread::Builder::new()
             .name("capture".into())
-            .spawn(move || service::capture(backend, cameras, encoders, stop, opts))?
+            .spawn(move || {
+                let _done = SetOnDrop(done);
+                service::capture(backend, cameras, encoders, stop, opts)
+            })?
     };
     tracing::info!(sensors = ?indices, listen = %app.listen, "camera service starting");
 
@@ -550,6 +560,60 @@ fn run<B: Backend + 'static>(
         cameras: Arc::new(cameras),
         quality: app.quality,
     };
+    // Whatever happens while serving, the capture thread is stopped and
+    // joined before returning: it owns the sensors and encoder channels,
+    // and only their Drop releases them (STREAMOFF, CHN_DESTROY); the venc
+    // driver oopses on re-creation after a dirty exit.
+    let served = serve_until_stopped(&app, state, Arc::clone(&capture_done));
+    stop.store(true, Ordering::Relaxed);
+    let joined = worker.join();
+    tracing::info!("camera service stopped");
+    outcome(served, joined.is_err())
+}
+
+/// Sets its flag when dropped.
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How serving ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// SIGTERM/SIGINT: asked to stop.
+    Signal,
+    /// The capture thread ended by itself.
+    CaptureEnded,
+}
+
+/// The service's exit: serve errors first, then a capture thread that
+/// panicked or ended on its own (non-zero, so the supervisor restarts us
+/// instead of serving a stale `running` status forever).
+fn outcome(served: Result<Ended>, panicked: bool) -> Result<()> {
+    let ended = served?;
+    if panicked {
+        bail!("the capture thread panicked");
+    }
+    if ended == Ended::CaptureEnded {
+        bail!("the capture thread ended while serving");
+    }
+    Ok(())
+}
+
+/// Resolves once `done` is set, polling: the capture thread is a plain
+/// thread with no async handle.
+async fn capture_finished(done: Arc<AtomicBool>) {
+    while !done.load(Ordering::Relaxed) {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+/// Serves snapshots, `/status`, the video and motion sockets until a signal
+/// or the end of the capture thread.
+fn serve_until_stopped(app: &App, state: AppState, capture_done: Arc<AtomicBool>) -> Result<Ended> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -565,25 +629,52 @@ fn run<B: Backend + 'static>(
         tokio::spawn(service::serve_motion(motion, Arc::clone(&state.cameras)));
         let mut term = signal(SignalKind::terminate())?;
         let mut int = signal(SignalKind::interrupt())?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
         axum::serve(listener, service::router(state))
             .with_graceful_shutdown(async move {
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = int.recv() => {}
-                }
+                let ended = tokio::select! {
+                    _ = term.recv() => Ended::Signal,
+                    _ = int.recv() => Ended::Signal,
+                    () = capture_finished(capture_done) => {
+                        tracing::error!("capture thread ended; stopping the service");
+                        Ended::CaptureEnded
+                    }
+                };
+                let _ = tx.send(ended);
             })
             .await?;
-        Ok::<_, eyre::Report>(())
-    })?;
-    stop.store(true, Ordering::Relaxed);
-    let _ = worker.join();
-    tracing::info!("camera service stopped");
-    Ok(())
+        Ok(rx.await.unwrap_or(Ended::Signal))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M2: every way serving can end maps to the right exit.
+    #[test]
+    fn outcome_reports_capture_failures() {
+        assert!(outcome(Ok(Ended::Signal), false).is_ok());
+        assert!(outcome(Ok(Ended::Signal), true).is_err());
+        assert!(outcome(Ok(Ended::CaptureEnded), false).is_err());
+        assert!(outcome(Err(eyre!("cannot listen")), false).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn capture_finished_waits_for_the_flag() {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let _guard = SetOnDrop(flag);
+            panic!("capture panicked");
+        })
+        .join()
+        .unwrap_err();
+        // The guard set the flag while unwinding.
+        tokio::time::timeout(std::time::Duration::from_secs(1), capture_finished(done))
+            .await
+            .expect("capture_finished resolves once the thread is gone");
+    }
 
     #[test]
     fn serve_flags_default_to_not_given() {
