@@ -183,7 +183,7 @@ pub fn kup(args: &[String]) -> Result<()> {
         Channel::Beta
     });
     let epoch = source_date_epoch()?.or(git.commit_time).unwrap_or_else(now);
-    let seq = o.seq.or(git.commit_time).unwrap_or(epoch);
+    let seq = choose_seq(o.seq, now())?;
     let security_floor = o
         .security_floor
         .clone()
@@ -777,6 +777,28 @@ fn source_date_epoch() -> Result<Option<u64>> {
     }
 }
 
+/// Slack allowed for an explicit `--seq` ahead of this machine's clock.
+const SEQ_FUTURE_SLACK: u64 = 24 * 60 * 60;
+
+/// The anti-replay sequence number: `--seq` if given, else the build time.
+///
+/// Not the git commit time: a rebase or cherry-pick gives an older commit
+/// time, so cameras would see a lower seq and refuse the release as a
+/// replay. Build time only grows from one build to the next. A seq far in
+/// the future is refused: the camera keeps the highest seq it has seen, so
+/// one future-dated package would make every later release a "replay"
+/// until the card is reflashed.
+fn choose_seq(explicit: Option<u64>, now: u64) -> Result<u64> {
+    let seq = explicit.unwrap_or(now);
+    if seq > now.saturating_add(SEQ_FUTURE_SLACK) {
+        bail!(
+            "--seq {seq} is more than a day ahead of this machine's clock ({now}); \
+             a camera that sees it refuses every later release until reflashed"
+        );
+    }
+    Ok(seq)
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -838,6 +860,19 @@ fn rfc3339(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M15: seq comes from the build time (or --seq), never from far ahead.
+    #[test]
+    fn seq_is_the_build_time_or_a_sane_explicit_value() {
+        let now = 1_800_000_000;
+        assert_eq!(choose_seq(None, now).unwrap(), now);
+        assert_eq!(choose_seq(Some(42), now).unwrap(), 42);
+        assert_eq!(
+            choose_seq(Some(now + SEQ_FUTURE_SLACK), now).unwrap(),
+            now + SEQ_FUTURE_SLACK
+        );
+        assert!(choose_seq(Some(now + SEQ_FUTURE_SLACK + 1), now).is_err());
+    }
 
     fn files() -> Vec<TarFile> {
         vec![
