@@ -7,6 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Digest challenge builder and response verification (MD5, qop=auth) for
+# the ONVIF account, shared by rtsp and web. Exact pin: wire behaviour.
+ttpkit-auth = "=0.2.1"
+ttpkit = "0.1"
 # `ring`, not aws-lc: aws-lc has no ARMv5TE support. PBKDF2, HMAC and the
 # CSPRNG all come from here, so there is exactly one crypto stack.
 ring.workspace = true

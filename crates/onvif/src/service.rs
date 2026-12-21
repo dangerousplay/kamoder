@@ -248,7 +248,7 @@ pub mod tests {
                 profile: "main".into(),
             }],
             web_port: 80,
-            snapshot_path: "/api/snapshot.jpg".into(),
+            snapshot_path: "/onvif/snapshot.jpg".into(),
             secret: Some(Secret {
                 user: "nvr".into(),
                 password: "correct horse".into(),
@@ -441,7 +441,7 @@ pub mod tests {
         let uri: trt::GetSnapshotUriResponse = parse(&body);
         assert_eq!(
             uri.media_uri.uri,
-            "http://192.0.2.10:80/api/snapshot.jpg?camera=0"
+            "http://192.0.2.10:80/onvif/snapshot.jpg?camera=0"
         );
         let (status, _) = call(
             addr,
@@ -1066,7 +1066,7 @@ pub mod tests {
             let uri: trt::GetSnapshotUriResponse = parse(&body);
             assert_eq!(
                 uri.media_uri.uri,
-                format!("http://192.0.2.10:80/api/snapshot.jpg?camera={index}")
+                format!("http://192.0.2.10:80/onvif/snapshot.jpg?camera={index}")
             );
         }
         let (status, _) = call(
@@ -1151,7 +1151,7 @@ pub mod tests {
         let uri: trt::GetSnapshotUriResponse = parse(&body);
         assert_eq!(
             uri.media_uri.uri,
-            "http://192.0.2.10:80/api/snapshot.jpg?camera=1"
+            "http://192.0.2.10:80/onvif/snapshot.jpg?camera=1"
         );
         let (status, body) = call(addr, &auth(),
             "<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup><trt:ProfileToken>Profile_vs1</trt:ProfileToken></trt:GetStreamUri>",

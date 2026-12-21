@@ -120,8 +120,9 @@ struct Cli {
     /// HTTP port of web, which serves the snapshot.
     #[arg(long, default_value_t = 80)]
     web_port: u16,
-    /// Snapshot path on web; `?camera=N` is appended per sensor.
-    #[arg(long, default_value = "/api/snapshot.jpg")]
+    /// Snapshot path on web (Digest with the ONVIF account); `?camera=N` is
+    /// appended per sensor.
+    #[arg(long, default_value = "/onvif/snapshot.jpg")]
     snapshot_path: String,
     /// Friendly name, shown by NVRs and in the discovery scopes.
     #[arg(long, default_value = "Anyka camera")]
@@ -398,7 +399,7 @@ mod cli_tests {
         assert_eq!(cli.rtsp_port, 554);
         assert_eq!(cli.producer, "127.0.0.1:3000");
         assert_eq!(cli.web_port, 80);
-        assert_eq!(cli.snapshot_path, "/api/snapshot.jpg");
+        assert_eq!(cli.snapshot_path, "/onvif/snapshot.jpg");
         assert_eq!(cli.ptz, None, "the board profile decides");
         assert_eq!(cli.ptz_presets, "etc/ptz-presets.json");
         assert_eq!(cli.ptz_socket, "/tmp/anyka-ptz.sock");

@@ -316,6 +316,8 @@ dependencies = [
  "serde_json",
  "snafu",
  "tracing",
+ "ttpkit",
+ "ttpkit-auth",
 ]
 
 [[package]]
@@ -4197,6 +4199,8 @@ dependencies = [
  "tower-http",
  "tower-service",
  "tracing",
+ "ttpkit",
+ "ttpkit-auth",
  "update-proto",
  "video-proto",
  "wifi",

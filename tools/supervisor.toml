@@ -245,7 +245,7 @@ args = [
     "--secret", "etc/onvif.secret",
     "--rtsp-port", "554",
     "--web-port", "80",
-    "--snapshot-path", "/api/snapshot.jpg",
+    "--snapshot-path", "/onvif/snapshot.jpg",
     "--ptz-presets", "etc/ptz-presets.json",
     "--ptz-socket", "/tmp/anyka-ptz.sock",
     # Imaging (IR-cut filter = the lights day/night mode), advertised only
@@ -291,7 +291,8 @@ enabled = true
 # CLI flags given here would override them. Hardware-encodes H.264 for rtsp
 # over /tmp/kamoder-video.sock (when the backend has an encoder) and serves
 # JPEG snapshots on loopback (http://127.0.0.1:3000/snapshot.jpg?camera=N)
-# for web, which proxies them as /api/snapshot.jpg and /api/live.mjpeg.
+# for web, which proxies them as /api/snapshot.jpg and /api/live.mjpeg (web
+# sessions) and as /onvif/snapshot.jpg (Digest with the ONVIF account, for NVRs).
 # Capture failures are retried inside the service and reported at /status,
 # so it keeps running.
 [[service]]

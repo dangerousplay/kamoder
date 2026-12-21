@@ -28,6 +28,10 @@ pub fn app(state: AppState) -> Router {
     let www = state.config.www.clone();
     Router::new()
         .nest("/api", api())
+        .route(
+            "/onvif/snapshot.jpg",
+            axum::routing::get(crate::video::onvif_snapshot),
+        )
         .fallback_service(spa::service(&www))
         .layer(middleware::from_fn(count_requests))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))

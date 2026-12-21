@@ -22,6 +22,7 @@
 pub mod atomic;
 pub mod authorized_keys;
 pub mod credentials;
+pub mod digest;
 pub mod jwt;
 pub mod onvif_secret;
 mod password;

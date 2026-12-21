@@ -195,7 +195,54 @@ async fn snapshot(
     _: StreamUser,
     Query(query): Query<CameraQuery>,
 ) -> Result<Response, ApiError> {
-    let url = camera_url(&state.config.snapshot_url, query.camera);
+    snapshot_of(&state, query.camera).await
+}
+
+/// `GET /onvif/snapshot.jpg?camera=N` → one JPEG, for NVRs: what ONVIF
+/// GetSnapshotUri hands out. NVRs hold the ONVIF account, never a web user,
+/// so this one takes HTTP Digest with that account (as RTSP does) instead
+/// of a web session. The secret is read per request, so a password changed
+/// in the web admin applies at once.
+pub async fn onvif_snapshot(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<CameraQuery>,
+) -> Result<Response, ApiError> {
+    use ::auth::digest::Verdict;
+    let path = state.config.onvif_secret.clone();
+    let account = tokio::task::spawn_blocking(move || crate::onvif::load(&path))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|e| ApiError::internal(format!("cannot read the ONVIF account: {e}")))?;
+    let Some(account) = account else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "onvif_unconfigured",
+            "no ONVIF account is set",
+        ));
+    };
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let digest = &state.onvif_digest.0;
+    match digest.verify("GET", authorization, &account.user, &account.password) {
+        Verdict::Valid => snapshot_of(&state, query.camera).await,
+        Verdict::Stale | Verdict::Invalid => {
+            if authorization.is_some() {
+                tracing::debug!("ONVIF snapshot: Digest refused");
+            }
+            Ok((
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, digest.challenge().to_string())],
+            )
+                .into_response())
+        }
+    }
+}
+
+/// One JPEG of `camera` from the camera service.
+async fn snapshot_of(state: &AppState, camera: Option<u32>) -> Result<Response, ApiError> {
+    let url = camera_url(&state.config.snapshot_url, camera);
     let frame = fetch(&url, state.tuning.snapshot_timeout)
         .await
         .map_err(unavailable)?;

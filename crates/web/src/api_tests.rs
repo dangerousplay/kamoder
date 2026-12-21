@@ -849,6 +849,55 @@ async fn snapshot_is_proxied() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+/// M9: the snapshot URI ONVIF hands out takes Digest with the ONVIF
+/// account, not a web session.
+#[tokio::test]
+async fn onvif_snapshot_takes_digest_with_the_onvif_account() {
+    let dir = scratch("onvif-snapshot");
+    let router = app(video_state(&dir, snapshot_server(ok_response()).await));
+    let path = "/onvif/snapshot.jpg?camera=1";
+
+    // No account set: nothing to log in with.
+    let reply = send(&router, get_req(path, None)).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    std::fs::create_dir_all(dir.join("etc")).unwrap();
+    std::fs::write(dir.join("etc/onvif.secret"), "nvr:s3cret\n").unwrap();
+    let reply = send(&router, get_req(path, None)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let challenge = reply.headers[header::WWW_AUTHENTICATE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(challenge.starts_with("Digest "), "{challenge}");
+
+    let answer = |password: &str| {
+        let value = ttpkit::header::HeaderFieldValue::from(challenge.clone());
+        let parsed = ttpkit_auth::AuthChallenge::parse(&value).unwrap();
+        ttpkit_auth::digest::DigestChallenge::try_from(&parsed[0])
+            .unwrap()
+            .response_builder()
+            .build("GET", path, None, "nvr", password)
+            .unwrap()
+            .to_string()
+    };
+    let request = |authorization: String| {
+        axum::http::Request::get(path)
+            .header(header::AUTHORIZATION, authorization)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let reply = send(&router, request(answer("wrong"))).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let reply = send(&router, request(answer("s3cret"))).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, JPEG);
+    // A web session is not what this route takes.
+    let (_, viewer) = tokens(&router).await;
+    let reply = send(&router, get_req(path, Some(&viewer))).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
 async fn assert_video_unavailable(reply: &Reply, reason: &str) {
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(reply.code(), "video_unavailable");
