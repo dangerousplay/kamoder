@@ -1270,12 +1270,13 @@ fn load_record(layout: &Layout) -> Record {
         })
 }
 
-/// The slot this boot runs from: what kboot recorded, else inferred from the
-/// slot directory (no record: a legacy card, slot `a`).
+/// The slot this boot runs from. The directory config.sh started us from
+/// (`--slot-dir`) is the truth: when `kboot select` failed, config.sh falls
+/// back to `boot/last` and the record's `last_booted` is stale, so trusting
+/// it would commit, or overwrite, the wrong slot. The record only decides
+/// when the directory matches neither slot; no record and no match is a
+/// legacy card, slot `a`.
 fn booted_slot(record: &Record, layout: &Layout, slot_dir: &Path) -> Slot {
-    if let Some(slot) = record.last_booted {
-        return slot;
-    }
     let same = |a: &Path, b: &Path| {
         a == b
             || matches!(
@@ -1283,10 +1284,26 @@ fn booted_slot(record: &Record, layout: &Layout, slot_dir: &Path) -> Slot {
                 (Ok(x), Ok(y)) if x == y
             )
     };
-    if same(slot_dir, &layout.install_dir(Slot::B)) {
-        Slot::B
+    let from_dir = if same(slot_dir, &layout.install_dir(Slot::B)) {
+        Some(Slot::B)
+    } else if same(slot_dir, &layout.install_dir(Slot::A)) || same(slot_dir, layout.data_root()) {
+        Some(Slot::A)
     } else {
-        Slot::A
+        None
+    };
+    match (from_dir, record.last_booted) {
+        (Some(dir), Some(recorded)) if dir != recorded => {
+            tracing::warn!(
+                running = %dir,
+                recorded = %recorded,
+                slot_dir = %slot_dir.display(),
+                "boot record names another slot than the one running; trusting the slot directory"
+            );
+            dir
+        }
+        (Some(dir), _) => dir,
+        (None, Some(recorded)) => recorded,
+        (None, None) => Slot::A,
     }
 }
 
