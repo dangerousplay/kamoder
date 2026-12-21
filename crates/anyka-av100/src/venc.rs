@@ -59,6 +59,10 @@ pub enum Error {
     Size { width: u32, height: u32 },
     #[snafu(display("encoder: frame is {got} bytes, expected {want}"))]
     FrameSize { got: usize, want: usize },
+    #[snafu(display(
+        "encoder: stream at kernel address {kaddr:#x}, {len} bytes, is outside the {pool}-byte pool"
+    ))]
+    PacketRange { kaddr: u32, len: usize, pool: usize },
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -287,10 +291,15 @@ impl Channel {
         let ts = u64::from(e[0x628 / 4]) | u64::from(e[0x62c / 4]) << 32;
         let (seq, kind) = (e[0x630 / 4], e[0x634 / 4]);
         let offset = kaddr.wrapping_sub(self.kbase) as usize;
-        let result = use_packet(Packet {
-            data: self.base.slice(offset, len),
-            keyframe: kind == 2 || kind == 3,
-            timestamp: ts,
+        // A bogus address or length must not become a truncated (or empty)
+        // access unit delivered as success; the stream is released anyway.
+        let fits = crate::device::within(offset, len, self.base.len());
+        let result = fits.then(|| {
+            use_packet(Packet {
+                data: self.base.slice(offset, len),
+                keyframe: kind == 2 || kind == 3,
+                timestamp: ts,
+            })
         });
         let mut r = [
             self.index,
@@ -303,7 +312,11 @@ impl Channel {
             0,
         ];
         call(&self.chn, CHN_RELEASE, &mut r, "release stream")?;
-        Ok(result)
+        result.ok_or(Error::PacketRange {
+            kaddr,
+            len,
+            pool: self.base.len(),
+        })
     }
 
     /// Makes the next picture an IDR.
