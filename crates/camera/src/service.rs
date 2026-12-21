@@ -70,7 +70,11 @@ pub const DEFAULT_MOTION_HZ: u32 = 10;
 pub const MAX_MOTION_HZ: u32 = 25;
 /// Motion socket connections served at once; `follow` is the expected client.
 pub const MOTION_CLIENTS: usize = 8;
-/// How long a motion client may take to send its subscribe line.
+/// Video socket connections served at once. `rtsp` holds one per sensor and
+/// fans out to its viewers itself, so this leaves room for test tools.
+/// More are closed at once.
+pub const VIDEO_CLIENTS: usize = 8;
+/// How long a motion or video client may take to send its subscribe line.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest subscribe line read, bytes.
 const SUBSCRIBE_MAX: u64 = 32;
@@ -529,10 +533,24 @@ fn run<B: Backend>(
 /// board index, not a position) on one line and then receives its access
 /// units, starting at the next IDR, each as a [`video_proto::PacketHeader`]
 /// followed by Annex-B data. A client that falls behind skips to the next
-/// IDR.
+/// IDR. At most [`VIDEO_CLIENTS`] at once; more are closed at once.
 pub async fn serve_video(listener: tokio::net::UnixListener, cameras: Arc<Vec<Camera>>) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(VIDEO_CLIENTS));
     loop {
-        let Ok((conn, _)) = listener.accept().await else {
+        let conn = match listener.accept().await {
+            Ok((conn, _)) => conn,
+            Err(e) => {
+                // EMFILE and friends persist: back off instead of spinning
+                // the core the capture thread needs.
+                tracing::warn!(error = %e, "video socket accept failed");
+                metrics::counter!("kamoder_camera_video_accept_errors_total").increment(1);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+            tracing::warn!("too many video socket connections, refusing one");
+            metrics::counter!("kamoder_camera_video_refused_total").increment(1);
             continue;
         };
         let cameras = Arc::clone(&cameras);
@@ -540,16 +558,22 @@ pub async fn serve_video(listener: tokio::net::UnixListener, cameras: Arc<Vec<Ca
             if let Err(e) = video_client(conn, &cameras).await {
                 tracing::debug!(error = %e, "video client gone");
             }
+            drop(permit);
         });
     }
 }
 
 async fn video_client(conn: tokio::net::UnixStream, cameras: &[Camera]) -> std::io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::broadcast::error::RecvError;
     let (read, mut write) = conn.into_split();
     let mut line = String::new();
-    BufReader::new(read).read_line(&mut line).await?;
+    // Bounded and timed like the motion socket: a client that never sends
+    // a newline must not grow this string in 32 MB of RAM.
+    let mut limited = BufReader::new(read).take(SUBSCRIBE_MAX);
+    tokio::time::timeout(SUBSCRIBE_TIMEOUT, limited.read_line(&mut line))
+        .await
+        .map_err(|_| std::io::Error::other("no subscribe line"))??;
     let Some(camera) = video_proto::parse_subscribe(&line).and_then(|i| find(cameras, i)) else {
         return Err(std::io::Error::other(format!(
             "no camera {:?}",
@@ -1397,6 +1421,41 @@ mod capture_tests {
         tokio::time::timeout(Duration::from_secs(10), test)
             .await
             .expect("motion socket test timed out");
+    }
+
+    /// M1: a subscribe line without a newline is cut at SUBSCRIBE_MAX
+    /// bytes, and connections beyond VIDEO_CLIENTS are closed at once.
+    #[tokio::test(flavor = "current_thread")]
+    async fn video_socket_bounds_its_clients() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = TempDir::new();
+        let path = dir.0.join("video.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(serve_video(listener, Arc::new(Vec::new())));
+
+        let test = async {
+            // A flood without a newline is read only up to the cap, then
+            // the connection closes (no camera of that name).
+            let mut flood = tokio::net::UnixStream::connect(&path).await.unwrap();
+            let _ = flood.write_all(&[b'7'; 4096]).await;
+            let mut rest = Vec::new();
+            let _ = flood.read_to_end(&mut rest).await;
+            assert!(rest.is_empty());
+
+            // Silent clients hold every place; one more is closed at once.
+            let mut held = Vec::new();
+            for _ in 0..VIDEO_CLIENTS {
+                held.push(tokio::net::UnixStream::connect(&path).await.unwrap());
+            }
+            let mut extra = tokio::net::UnixStream::connect(&path).await.unwrap();
+            let mut rest = Vec::new();
+            extra.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty());
+        };
+        tokio::time::timeout(Duration::from_secs(4), test)
+            .await
+            .expect("video socket bounds test timed out");
     }
 
     /// A fresh directory under the system temp dir, removed on drop.

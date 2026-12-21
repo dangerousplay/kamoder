@@ -40,7 +40,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Dropping this writes the magic byte `V`, the kernel's "magic close"
 /// protocol for disarming the timer. Without it the driver keeps counting and
 /// the board reboots a few seconds after the process exits — which is exactly
-/// what [`CharDevWatchdog::leave_armed`] is for when that is intended.
+/// what [`CharDevWatchdog::leave_armed`] is for when that is intended. A drop
+/// while panicking never disarms: a feeder that crashed must still let the
+/// board reset.
 #[derive(Debug)]
 pub struct CharDevWatchdog {
     file: File,
@@ -88,10 +90,54 @@ impl CharDevWatchdog {
 
 impl Drop for CharDevWatchdog {
     fn drop(&mut self) {
-        if self.disarm_on_drop {
+        if self.disarm_on_drop && !std::thread::panicking() {
             if let Err(error) = self.file.write_all(b"V") {
                 tracing::warn!(%error, "cannot disarm the watchdog; the board will reboot");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(tag: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("wdt-test-{}-{tag}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        path
+    }
+
+    #[test]
+    fn a_clean_drop_disarms() {
+        let path = device("clean");
+        drop(CharDevWatchdog::open(&path, 10).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"V");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// M4: a feeder that panics leaves the timer running, so a hung board
+    /// still resets.
+    #[test]
+    fn a_drop_while_panicking_leaves_it_armed() {
+        let path = device("panic");
+        let p = path.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _watchdog = CharDevWatchdog::open(&p, 10).unwrap();
+            panic!("feeder crashed");
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn leave_armed_skips_the_magic_close() {
+        let path = device("armed");
+        let mut watchdog = CharDevWatchdog::open(&path, 10).unwrap();
+        watchdog.leave_armed();
+        drop(watchdog);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let _ = std::fs::remove_file(path);
     }
 }

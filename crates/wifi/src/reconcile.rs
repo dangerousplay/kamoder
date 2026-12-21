@@ -382,6 +382,7 @@ mod tests {
         Network {
             ssid: ssid.into(),
             psk: format!("{ssid}-password"),
+            raw_ssid: None,
         }
     }
 

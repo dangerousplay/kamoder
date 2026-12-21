@@ -11,6 +11,11 @@ pub struct Network {
     pub ssid: String,
     /// Passphrase, or 64 hex digits when the config stores a raw key.
     pub psk: String,
+    /// The SSID exactly as an existing config stored it in unquoted hex
+    /// form, written back as is: `ssid` cannot hold bytes that are not
+    /// UTF-8 (a Latin-1 name), and quoting them would name another network.
+    /// `None` for networks entered in the UI.
+    pub raw_ssid: Option<String>,
 }
 
 // Hand-written so a `{:?}` in a log line can never print the key.
@@ -65,22 +70,70 @@ impl Network {
     }
 
     /// The config file this firmware's own tools write, byte for byte in
-    /// shape, so the vendor scripts keep reading it.
+    /// shape, so the vendor scripts keep reading it. Values are written the
+    /// way wpa_supplicant reads them back: a 64-hex-digit PSK is a raw key
+    /// and goes unquoted (quoted, it would be a 64-character passphrase,
+    /// which wpa_supplicant rejects), and an SSID that cannot be quoted goes
+    /// as hex. So a network read with [`parse_config`] (a last-good or
+    /// rollback target) is written back unchanged.
     pub fn render(&self, ctrl_dir: &Path) -> String {
         format!(
             "ctrl_interface={}\n\
              update_config=1\n\
              network={{\n\
-             \x20   ssid=\"{}\"\n\
+             \x20   ssid={}\n\
              \x20   scan_ssid=1\n\
              \x20   key_mgmt=WPA-PSK\n\
-             \x20   psk=\"{}\"\n\
+             \x20   psk={}\n\
              }}\n",
             ctrl_dir.display(),
-            self.ssid,
-            self.psk
+            self.raw_ssid
+                .clone()
+                .unwrap_or_else(|| render_ssid(&self.ssid)),
+            render_psk(&self.psk)
         )
     }
+}
+
+fn is_raw_psk(psk: &str) -> bool {
+    psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn render_psk(psk: &str) -> String {
+    if is_raw_psk(psk) {
+        psk.to_owned()
+    } else {
+        format!("\"{psk}\"")
+    }
+}
+
+fn render_ssid(ssid: &str) -> String {
+    let quotable = !ssid
+        .chars()
+        .any(|c| c == '"' || c == '\\' || c.is_control());
+    if quotable {
+        format!("\"{ssid}\"")
+    } else {
+        ssid.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// An unquoted SSID is hex-encoded bytes; decoded when they are UTF-8.
+fn parse_ssid(value: &str) -> String {
+    if value.starts_with('"') {
+        return strip_quotes(value);
+    }
+    let bytes: Option<Vec<u8>> = (value.len() % 2 == 0)
+        .then(|| {
+            (0..value.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(value.get(i..i + 2)?, 16).ok())
+                .collect()
+        })
+        .flatten();
+    bytes
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_else(|| value.to_owned())
 }
 
 /// The first network block's SSID and key, or `None` if there is none.
@@ -88,6 +141,7 @@ impl Network {
 /// Accepts `psk="passphrase"` and the unquoted 64-hex-digit form.
 pub fn parse_config(text: &str) -> Option<Network> {
     let mut ssid = None;
+    let mut raw_ssid = None;
     let mut psk = None;
     let mut in_block = false;
     for line in text.lines() {
@@ -103,7 +157,8 @@ pub fn parse_config(text: &str) -> Option<Network> {
             break;
         }
         if let Some(value) = line.strip_prefix("ssid=") {
-            ssid = Some(strip_quotes(value));
+            ssid = Some(parse_ssid(value));
+            raw_ssid = (!value.starts_with('"')).then(|| value.to_owned());
         } else if let Some(value) = line.strip_prefix("psk=") {
             psk = Some(strip_quotes(value));
         }
@@ -111,6 +166,7 @@ pub fn parse_config(text: &str) -> Option<Network> {
     Some(Network {
         ssid: ssid?,
         psk: psk.unwrap_or_default(),
+        raw_ssid,
     })
 }
 
@@ -187,12 +243,53 @@ impl Drop for RemoveOnDrop {
 
 #[cfg(test)]
 mod tests {
+    /// M13: whatever parse_config reads, render writes back the same way:
+    /// a raw 64-hex PSK unquoted, a hex SSID decoded and re-encoded.
+    #[test]
+    fn rendered_configs_round_trip() {
+        let dir = Path::new("/var/run/wpa_supplicant");
+        let raw = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for text in [
+            "network={\n ssid=\"Home\"\n psk=\"passphrase\"\n}\n".to_owned(),
+            format!("network={{\n ssid=\"Home\"\n psk={raw}\n}}\n"),
+            format!("network={{\n ssid=486f6d65\n psk={raw}\n}}\n"),
+        ] {
+            let network = parse_config(&text).unwrap();
+            let rendered = network.render(dir);
+            assert_eq!(parse_config(&rendered), Some(network.clone()), "{rendered}");
+        }
+        let hex_ssid = parse_config("network={\n ssid=486f6d65\n psk=\"passphrase\"\n}\n").unwrap();
+        assert_eq!(hex_ssid.ssid, "Home");
+        let raw_key = parse_config(&format!("network={{\n ssid=\"x\"\n psk={raw}\n}}\n")).unwrap();
+        assert!(
+            raw_key.render(dir).contains(&format!("psk={raw}\n")),
+            "raw PSK stays unquoted"
+        );
+        // An SSID with a quote cannot be quoted: it goes as hex.
+        let odd = Network {
+            ssid: "a\"b".into(),
+            psk: "passphrase".into(),
+            raw_ssid: None,
+        };
+        // A hex SSID that is not UTF-8 (Latin-1 "Café") is written back as
+        // the same hex, not as a quoted string of hex digits.
+        let latin1 = parse_config("network={\n ssid=436166e9\n psk=\"passphrase\"\n}\n").unwrap();
+        assert!(
+            latin1.render(dir).contains("ssid=436166e9\n"),
+            "{}",
+            latin1.render(dir)
+        );
+        assert!(odd.render(dir).contains("ssid=612262\n"));
+        assert_eq!(parse_config(&odd.render(dir)).unwrap().ssid, "a\"b");
+    }
+
     use super::*;
 
     fn net(ssid: &str, psk: &str) -> Network {
         Network {
             ssid: ssid.into(),
             psk: psk.into(),
+            raw_ssid: None,
         }
     }
 

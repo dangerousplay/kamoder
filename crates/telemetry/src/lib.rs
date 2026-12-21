@@ -189,9 +189,30 @@ pub fn install_with_console(
     console: Option<(ConsoleSink, String)>,
 ) -> Result<Telemetry> {
     install_tracing(console);
-    let exporter = Exporter::from_env()?;
-    install_metrics(service, exporter.clone())?;
+    let exporter = metrics_or_off(service, Exporter::from_env());
     Ok(Telemetry { exporter })
+}
+
+/// Installs the requested exporter, or none. Metrics are never worth a
+/// service: a bad `ANYKA_METRICS`, an `http:` port already taken (children
+/// inherit the supervisor's environment) or an unwritable textfile
+/// directory used to make every service exit at start and restart-loop.
+/// Now the error is logged and the service runs without metrics.
+fn metrics_or_off(service: &'static str, requested: Result<Exporter>) -> Exporter {
+    let exporter = match requested {
+        Ok(exporter) => exporter,
+        Err(error) => {
+            tracing::error!(%error, "ignoring ANYKA_METRICS; metrics are off");
+            return Exporter::Off;
+        }
+    };
+    match install_metrics(service, exporter.clone()) {
+        Ok(()) => exporter,
+        Err(error) => {
+            tracing::error!(%error, "cannot start the metrics exporter; metrics are off");
+            Exporter::Off
+        }
+    }
 }
 
 /// A rotating log file that can be shared with the subscriber.
@@ -461,6 +482,15 @@ fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M14: a bad exporter setting turns metrics off instead of failing.
+    #[test]
+    fn a_bad_exporter_setting_turns_metrics_off() {
+        let bad = Exporter::parse("bogus:thing");
+        assert!(bad.is_err());
+        assert_eq!(metrics_or_off("test", bad), Exporter::Off);
+        assert_eq!(metrics_or_off("test", Ok(Exporter::Off)), Exporter::Off);
+    }
     use tracing_subscriber::fmt::{format::Writer, time::FormatTime};
 
     #[test]

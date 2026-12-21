@@ -242,6 +242,11 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Whether session `id` exists (without refreshing it).
+    fn exists(&self, id: &str) -> bool {
+        self.sessions().contains_key(id)
+    }
+
     /// Records activity on `id`; false if there is no such session.
     fn touch(&self, id: &str) -> bool {
         match self.sessions().get_mut(id) {
@@ -276,7 +281,9 @@ impl Shared {
             .get_header_field_value("Session")
             .and_then(|value| SessionHeader::try_from(value).ok())
             .map(|header| header.id().to_owned());
-        let known = session_id.as_deref().is_some_and(|id| self.touch(id));
+        // Looked up, not refreshed: only an authenticated request may keep a
+        // session alive (session ids travel in clear text).
+        let known = session_id.as_deref().is_some_and(|id| self.exists(id));
 
         let route = self.route(&request);
         if method != Method::Options && route.is_none() {
@@ -284,10 +291,21 @@ impl Shared {
         }
         let (mount, track) = route.unwrap_or((0, None));
         let required = required_features(&request);
+        let verdict = self.config.auth.as_ref().map(|auth| {
+            auth.verify(
+                method.as_ref(),
+                request.get_header_field_value("Authorization"),
+            )
+        });
+        if let Some(id) = session_id.as_deref() {
+            if refreshes(verdict, known) {
+                self.touch(id);
+            }
+        }
         if method != Method::Options {
-            if let Some(auth) = &self.config.auth {
+            if let (Some(auth), Some(verdict)) = (&self.config.auth, verdict) {
                 let authorization = request.get_header_field_value("Authorization");
-                match auth.verify(method.as_ref(), authorization) {
+                match verdict {
                     Verdict::Valid => {}
                     // An established session keeps the nonce it started with.
                     Verdict::Stale if known => {}
@@ -458,6 +476,15 @@ impl Shared {
                 let mut tracks: [Option<SetUp>; TRACKS] = Default::default();
                 tracks[track.index()] = Some(set_up);
                 let mut sessions = self.sessions();
+                if !room_for(sessions.values().map(|s| s.peer), peer) {
+                    drop(sessions);
+                    metrics::counter!("kamoder_rtsp_sessions_refused_total").increment(1);
+                    tracing::warn!(%peer, "RTSP session limit reached");
+                    return reply::empty_response(Status::from_static_str(
+                        453,
+                        "Not Enough Bandwidth",
+                    ));
+                }
                 sessions.insert(
                     id.clone(),
                     Session {
@@ -920,9 +947,62 @@ impl ConnectionHandler for Tracked {
     }
 }
 
+/// Sessions at once (each holds channel buffers until it times out; TCP
+/// interleaved ones need no UDP port, so nothing else bounds them).
+const MAX_SESSIONS: usize = 16;
+/// Sessions at once from one address.
+const MAX_SESSIONS_PER_PEER: usize = 4;
+
+/// Whether a request may refresh its session: with authentication on, only
+/// a request that passed it (a stale nonce counts for an existing session).
+/// A sniffed session id alone must not keep a session alive.
+fn refreshes(verdict: Option<Verdict>, known: bool) -> bool {
+    match verdict {
+        None => true,
+        Some(Verdict::Valid) => true,
+        Some(Verdict::Stale) => known,
+        Some(Verdict::Invalid) => false,
+    }
+}
+
+/// Whether `peer` may open one more session next to `existing` (their
+/// peers): [`MAX_SESSIONS`] in all, [`MAX_SESSIONS_PER_PEER`] per address.
+fn room_for(existing: impl Iterator<Item = SocketAddr>, peer: SocketAddr) -> bool {
+    let (mut total, mut same) = (0usize, 0usize);
+    for other in existing {
+        total += 1;
+        if other.ip() == peer.ip() {
+            same += 1;
+        }
+    }
+    total < MAX_SESSIONS && same < MAX_SESSIONS_PER_PEER
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M10: only an authenticated request keeps a session alive.
+    #[test]
+    fn only_authenticated_requests_refresh_sessions() {
+        assert!(refreshes(None, true));
+        assert!(refreshes(Some(Verdict::Valid), true));
+        assert!(refreshes(Some(Verdict::Stale), true));
+        assert!(!refreshes(Some(Verdict::Stale), false));
+        assert!(!refreshes(Some(Verdict::Invalid), true));
+    }
+
+    /// M10: sessions are capped in all and per address.
+    #[test]
+    fn sessions_are_capped() {
+        let at = |last: u8, port: u16| SocketAddr::from(([192, 0, 2, last], port));
+        let four_from_one: Vec<_> = (0..4).map(|p| at(1, p)).collect();
+        assert!(!room_for(four_from_one.iter().copied(), at(1, 9)));
+        assert!(room_for(four_from_one.iter().copied(), at(2, 9)));
+        let full: Vec<_> = (0..16).map(|i| at(10 + i as u8, 1)).collect();
+        assert!(!room_for(full.iter().copied(), at(99, 1)));
+        assert!(room_for(full[..15].iter().copied(), at(99, 1)));
+    }
     use crate::h264::ParameterSets;
 
     fn sdp(audio: bool) -> String {

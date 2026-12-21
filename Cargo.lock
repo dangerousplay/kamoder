@@ -316,6 +316,8 @@ dependencies = [
  "serde_json",
  "snafu",
  "tracing",
+ "ttpkit",
+ "ttpkit-auth",
 ]
 
 [[package]]
@@ -4173,6 +4175,8 @@ dependencies = [
  "eyre",
  "follow-proto",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "lights-proto",
  "metrics",
@@ -4193,7 +4197,10 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tower-http",
+ "tower-service",
  "tracing",
+ "ttpkit",
+ "ttpkit-auth",
  "update-proto",
  "video-proto",
  "wifi",

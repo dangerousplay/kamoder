@@ -37,7 +37,7 @@ Status: **draft** (spec: `spec.md`, decisions: `context.md`). Pattern: Android/R
 
 - **`.kup`** = uncompressed tar: `manifest.json`, `manifest.json.minisig`, `payload.tar.gz` (slot tree, gzip via flate2/miniz_oxide — 32 KiB window, pure Rust), optional `boot.tar.gz` (kboot + lib/sys + config.sh).
 - **manifest.json** (`ota-manifest` crate, serde):
-  `{schema:1, version, channel, seq (u64, = tag commit unix time), security_floor, min_updater, boards:[...], target, created, components:[{name:"slot", kind:"sd-tree", path:"payload.tar.gz", size, sha256, files:[{path,size,sha256,mode}]}, {name:"boot", kind:"boot-shim", …}, {name:"kernel-a", kind:"mtd-image", partition:"KERNEL_A", …}]}`.
+  `{schema:1, version, channel, seq (u64, = build unix time, or `--seq`; was the commit time until review M15), security_floor, min_updater, boards:[...], target, created, components:[{name:"slot", kind:"sd-tree", path:"payload.tar.gz", size, sha256, files:[{path,size,sha256,mode}]}, {name:"boot", kind:"boot-shim", …}, {name:"kernel-a", kind:"mtd-image", partition:"KERNEL_A", …}]}`.
 - **Signature**: minisign (`minisign-verify` 0.3, zero deps). Public keys `crates/ota-manifest/keys/*.pub` (current + next) compiled in; trusted comment carries version+seq. Test key under `keys/test/` only enabled in `cfg(test)`.
 - **Policy** (`verify_and_check`): signature → schema → board ∈ boards → `seq > highest_seen` (or == with `force`) → `version >= security_floor` → `min_updater <= self`.
 
@@ -65,7 +65,7 @@ Status: **draft** (spec: `spec.md`, decisions: `context.md`). Pattern: Android/R
 
 ## 8. Release pipeline
 
-- `xtask kup` (host): builds payload.tar.gz from `dist/` slot tree (reproducible: sorted, mtime=SOURCE_DATE_EPOCH, uid 0), manifest with per-file sha256, boards from `boards/*.toml`, seq = commit time; signs with `minisign` CLI (or `MINISIGN_SECRET_KEY`) → `.kup` + manifest + sig. `package-release.sh` calls it; release.yml uploads them (cosign still signs everything). Version injected: `KAMODER_VERSION` env → slot `VERSION` file.
+- `xtask kup` (host): builds payload.tar.gz from `dist/` slot tree (reproducible: sorted, mtime=SOURCE_DATE_EPOCH, uid 0), manifest with per-file sha256, boards from `boards/*.toml`, seq = build time (`--seq` overrides; refused if > 1 day ahead); signs with `minisign` CLI (or `MINISIGN_SECRET_KEY`) → `.kup` + manifest + sig. `package-release.sh` calls it; release.yml uploads them (cosign still signs everything). Version injected: `KAMODER_VERSION` env → slot `VERSION` file.
 
 ## 9. Supervisor/init changes
 

@@ -430,3 +430,59 @@ fn exec_reports_exit_status_and_stderr() {
         assert_eq!(status, Some(7));
     });
 }
+
+/// M5: one session channel per connection. A second open is refused, and
+/// the first channel keeps working.
+#[test]
+fn a_second_session_channel_is_refused() {
+    let server = Server::start("channels");
+    let runtime = current_thread_runtime();
+    runtime.block_on(async {
+        let session = login(server.port).await;
+        let mut first = session.channel_open_session().await.unwrap();
+        assert!(session.channel_open_session().await.is_err());
+        first.exec(true, "echo still here").await.unwrap();
+        first.eof().await.unwrap();
+        let (out, status) = collect(&mut first).await;
+        assert_eq!(out, b"still here\n");
+        assert_eq!(status, Some(0));
+    });
+}
+
+/// M5: at most 8 connections at once; one more is closed before the banner.
+#[test]
+fn connections_beyond_the_cap_are_closed() {
+    let server = Server::start("cap");
+    let held: Vec<_> = (0..8)
+        .map(|_| {
+            let stream = TcpStream::connect_timeout(
+                &([127, 0, 0, 1], server.port).into(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            // The server greets every accepted connection; wait for it so
+            // each one is holding its place before the next arrives.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert!(line.starts_with("SSH-2.0-"), "{line:?}");
+            stream
+        })
+        .collect();
+    assert!(banner(server.port, Duration::from_secs(2)).is_err());
+    drop(held);
+    // A freed place is served again.
+    let mut served = false;
+    for _ in 0..50 {
+        if banner(server.port, Duration::from_secs(2)).is_ok() {
+            served = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(served, "a place was freed");
+}

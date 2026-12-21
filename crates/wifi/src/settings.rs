@@ -43,6 +43,7 @@ pub fn from_values(values: &HashMap<String, String>) -> Desired {
         network: Some(Network {
             ssid: ssid.to_owned(),
             psk: psk.to_owned(),
+            raw_ssid: None,
         }),
     }
 }
@@ -129,7 +130,8 @@ mod tests {
             desired.network,
             Some(Network {
                 ssid: "My Net".into(),
-                psk: "hunter22".into()
+                psk: "hunter22".into(),
+                raw_ssid: None,
             })
         );
     }

@@ -554,6 +554,41 @@ async fn size_mismatch_detected_from_headers() {
     assert!(!dest.exists() && !part(&dest).exists());
 }
 
+/// M11: a download larger than `max_download_bytes` stops, announced or
+/// not, and leaves nothing on disk.
+#[tokio::test(flavor = "current_thread")]
+async fn download_size_cap() {
+    let data = payload(LEN);
+    let srv = Server::start(data.clone()).await;
+    let dir = TempDir::new("cap");
+    let capped = Fetcher::new(fetch::Config {
+        max_download_bytes: Some(LEN as u64 - 1),
+        ..srv.config()
+    })
+    .unwrap();
+    for path in ["/file", "/chunked"] {
+        let dest = dir.path("a.kup");
+        let err = capped
+            .download_to(&srv.url(path), &dest, None, |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::TooLarge { .. }), "{path}: {err:?}");
+        assert!(!err.is_transient());
+        assert!(!dest.exists() && !part(&dest).exists(), "{path}");
+    }
+    // At the cap exactly is fine.
+    let fits = Fetcher::new(fetch::Config {
+        max_download_bytes: Some(LEN as u64),
+        ..srv.config()
+    })
+    .unwrap();
+    let dest = dir.path("b.kup");
+    fits.download_to(&srv.url("/chunked"), &dest, None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), data);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn get_bytes_size_cap() {
     let data = payload(LEN);

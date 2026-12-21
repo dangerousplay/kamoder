@@ -143,6 +143,7 @@ fn run(cli: Cli) -> Result<()> {
     let fetcher = fetch::Fetcher::new(fetch::Config {
         user_agent: format!("kamoder-update/{BUILD_VERSION}"),
         rate_limit_bps: (cli.rate_limit_kib > 0).then(|| cli.rate_limit_kib.saturating_mul(1024)),
+        max_download_bytes: Some(ota::MAX_PACKAGE_BYTES),
         ..fetch::Config::default()
     })?;
 

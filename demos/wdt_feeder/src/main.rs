@@ -161,7 +161,13 @@ fn main() -> Result<()> {
             }
         }
 
-        watchdog.feed()?;
+        if let Err(error) = watchdog.feed() {
+            // A feeder that cannot feed must not disarm on the way out: let
+            // the timer run out and reset the board.
+            tracing::error!(%error, "cannot feed the watchdog; leaving it armed");
+            watchdog.leave_armed();
+            return Err(error.into());
+        }
         counter!("kamoder_watchdog_feeds_total").increment(1);
         std::thread::sleep(args.interval);
     }

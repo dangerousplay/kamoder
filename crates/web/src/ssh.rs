@@ -77,6 +77,19 @@ pub fn read_status(passwd: &Path, keys: &Path) -> SshStatus {
     }
 }
 
+/// The current keys for an add or remove; refuses (409) a file that could
+/// not be read whole or holds lines the rewrite would drop.
+fn keys_for_edit(path: &Path) -> Result<Vec<Key>, ApiError> {
+    authorized_keys::load_for_edit(path).map_err(|e| {
+        tracing::warn!(error = %e, "not rewriting authorized_keys");
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "keys_file_not_editable",
+            e.to_string(),
+        )
+    })
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -163,7 +176,7 @@ async fn add_key(
         state.config.ssh_authorized_keys.clone(),
     );
     let status = blocking(move || {
-        let mut keys = authorized_keys::load(&k);
+        let mut keys = keys_for_edit(&k)?;
         if !keys.iter().any(|existing| existing.blob == key.blob) {
             if keys.len() >= MAX_KEYS {
                 return Err(ApiError::bad_request(format!("at most {MAX_KEYS} keys")));
@@ -195,7 +208,7 @@ async fn remove_key(
     );
     let fingerprint = q.fingerprint.clone();
     let status = blocking(move || {
-        let mut keys = authorized_keys::load(&k);
+        let mut keys = keys_for_edit(&k)?;
         let before = keys.len();
         keys.retain(|key| key.fingerprint() != fingerprint);
         if keys.len() == before {

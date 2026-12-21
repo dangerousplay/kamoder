@@ -17,7 +17,7 @@
 //! ```text
 //! profile          Profile_vsN      rtsp://<host>:<rtsp port>/vsN
 //! video source     videoSrcN        (also its configuration's token)
-//! encoder config   encN             http://<host>:<web port>/api/snapshot.jpg?camera=N
+//! encoder config   encN             http://<host>:<web port>/onvif/snapshot.jpg?camera=N
 //! ```
 //!
 //! What each stream is (size, frame rate, bitrate, GOP, H.264 profile) comes

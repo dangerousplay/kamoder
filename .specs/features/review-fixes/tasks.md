@@ -169,14 +169,14 @@
 
 ### T11: Make ONVIF snapshot URIs usable with the ONVIF account
 
-**What**: M9: URI an NVR can fetch with ONVIF creds, else ActionNotSupported.
-**Where**: `crates/onvif/src/media.rs`
+**What**: M9: URI an NVR can fetch with ONVIF creds, else ActionNotSupported. Design: Digest engine moved from rtsp into `auth::digest`; web serves `/onvif/snapshot.jpg` under Digest with the ONVIF account; onvif hands that URI out.
+**Where**: `crates/onvif/src/media.rs`, `crates/auth/src/digest.rs`, `crates/rtsp/src/digest.rs`, `crates/web/src/video.rs`
 **Depends on**: none
 **Done when**:
 
 - [ ] test for the chosen behaviour
 
-**Gate**: onvif
+**Gate**: `./x test -p onvif -p web -p rtsp -p auth`
 **Status**: Pending
 
 ---
@@ -198,13 +198,13 @@
 ### T13: Cap OTA downloads and check boot-shim files before install
 
 **What**: M11: size cap on download; staged kboot `--version` + `sh -n config.sh` before rename.
-**Where**: `crates/ota/src/service/mod.rs`, `crates/ota/src/shim.rs`
+**Where**: `crates/ota/src/service/mod.rs`, `crates/ota/src/shim.rs`, `crates/fetch/src/download.rs`
 **Depends on**: none
 **Done when**:
 
 - [ ] tests: oversize body aborts; failing kboot.new aborts shim install
 
-**Gate**: ota
+**Gate**: `./x test -p ota -p fetch`
 **Status**: Pending
 
 ---

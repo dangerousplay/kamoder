@@ -640,14 +640,17 @@ tmpfs /mnt tmpfs rw 0 0\n\
         let first = Network {
             ssid: "first".into(),
             psk: "password1".into(),
+            raw_ssid: None,
         };
         let second = Network {
             ssid: "second".into(),
             psk: "password2".into(),
+            raw_ssid: None,
         };
         let third = Network {
             ssid: "third".into(),
             psk: "password3".into(),
+            raw_ssid: None,
         };
 
         std::fs::write(&paths.wpa_conf, first.render(&paths.ctrl_dir)).unwrap();

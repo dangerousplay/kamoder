@@ -160,9 +160,27 @@ pub struct Inner {
     pub audio_listeners: Arc<Semaphore>,
     /// The single package upload (OTA-17).
     pub update_upload: Semaphore,
+    /// Digest challenges for `/onvif/snapshot.jpg` (the ONVIF account).
+    pub onvif_digest: OnvifDigest,
     /// Flips to `true` when the server starts shutting down, so long-lived
     /// responses (log streams, MJPEG) end and graceful shutdown can finish.
     shutdown: watch::Sender<bool>,
+}
+
+/// Realm of the ONVIF account's Digest challenges, the same as RTSP's
+/// default (`rtsp --realm`).
+pub const ONVIF_REALM: &str = "Camera";
+
+/// [`::auth::digest::DigestAuth`] with a `Debug` that does not print the
+/// nonce key.
+pub struct OnvifDigest(pub ::auth::digest::DigestAuth);
+
+impl std::fmt::Debug for OnvifDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnvifDigest")
+            .field("realm", &self.0.realm())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -209,6 +227,7 @@ impl AppState {
             log_streams: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
             mjpeg: Arc::new(Semaphore::new(1)),
             audio_listeners: Arc::new(Semaphore::new(MAX_AUDIO_LISTENERS)),
+            onvif_digest: OnvifDigest(::auth::digest::DigestAuth::new(ONVIF_REALM)),
             update_upload: Semaphore::new(1),
             shutdown: watch::channel(false).0,
         }))

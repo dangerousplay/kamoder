@@ -119,6 +119,16 @@ pub fn install_boot_shim(
         return Err(e);
     }
 
+    // The shim is shared by both slots: a signed but broken kboot or
+    // config.sh would break A and B alike, and rollback could not help.
+    // Run the staged copies before anything replaces the working ones.
+    if let Err(e) = check_staged(&staged) {
+        for (_, _, dst) in &staged {
+            let _ = fs::remove_file(new_path(dst));
+        }
+        return Err(e);
+    }
+
     staged.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut replaced = Vec::with_capacity(staged.len());
     for (_, path, dst) in staged {
@@ -134,6 +144,57 @@ pub fn install_boot_shim(
         replaced.push(path);
     }
     Ok(replaced)
+}
+
+/// How long a staged check may run.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Smoke-checks the staged `.new` files that boot the camera: the new
+/// `kboot` must run `--version` (with the libraries it finds through its
+/// RPATH) and every shell script must parse (`sh -n`).
+fn check_staged(staged: &[(u8, String, PathBuf)]) -> Result<()> {
+    for (_, path, dst) in staged {
+        let new = new_path(dst);
+        let outcome = if path == "boot/bin/kboot" {
+            run_checked(std::process::Command::new(&new).arg("--version"))
+        } else if path.ends_with(".sh") {
+            run_checked(std::process::Command::new("sh").arg("-n").arg(&new))
+        } else {
+            continue;
+        };
+        outcome.map_err(|reason| Error::ShimCheck {
+            path: path.clone(),
+            reason,
+        })?;
+        tracing::info!(file = %path, "boot shim file checked");
+    }
+    Ok(())
+}
+
+/// Runs `command` to completion within [`CHECK_TIMEOUT`]; `Err` says why it
+/// failed (spawn error, non-zero status, timeout).
+fn run_checked(command: &mut std::process::Command) -> std::result::Result<(), String> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run it: {e}"))?;
+    let deadline = std::time::Instant::now() + CHECK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("exited with {status}")),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("still running after {CHECK_TIMEOUT:?}"));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(format!("cannot wait for it: {e}")),
+        }
+    }
 }
 
 /// Streams the component, writing `.new` copies of changed files and

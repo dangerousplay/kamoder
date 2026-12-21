@@ -77,6 +77,10 @@ pub struct Config {
     pub rate_limit_bps: Option<u32>,
     /// Extra trust anchors on top of the Mozilla set (tests, private mirrors).
     pub extra_roots: Vec<CertificateDer<'static>>,
+    /// Largest file [`Fetcher::download_to`] writes, bytes; `None` = no cap.
+    /// Checked against `Content-Length` and while streaming, so a server
+    /// that sends more than it announced cannot fill the disk.
+    pub max_download_bytes: Option<u64>,
 }
 
 impl Default for Config {
@@ -88,6 +92,7 @@ impl Default for Config {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             rate_limit_bps: Some(DEFAULT_RATE_LIMIT_BPS),
             extra_roots: Vec::new(),
+            max_download_bytes: None,
         }
     }
 }

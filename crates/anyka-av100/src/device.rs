@@ -33,6 +33,17 @@ pub enum Error {
     },
     #[snafu(display("sensor {index}: no frame within {timeout:?}"))]
     Timeout { index: u32, timeout: Duration },
+    #[snafu(display("sensor {index}: frame buffer maps {have} bytes, a frame needs {need}"))]
+    FrameMapping {
+        index: u32,
+        have: usize,
+        need: usize,
+    },
+}
+
+/// Whether `len` bytes at `offset` lie inside a mapping of `total` bytes.
+pub(crate) fn within(offset: usize, len: usize, total: usize) -> bool {
+    offset.checked_add(len).is_some_and(|end| end <= total)
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -96,6 +107,11 @@ impl Map {
             ptr: ptr.cast(),
             len,
         })
+    }
+
+    /// Size of the mapping, bytes.
+    pub(crate) fn len(&self) -> usize {
+        self.len
     }
 
     /// `len` bytes at `offset`, clamped to the mapping.
@@ -412,8 +428,12 @@ impl Sensor {
             let (w, h) = (ch.spec.width, ch.spec.height);
             let len = (w * h * 3 / 2) as usize;
             let map = &ch.maps[q[buf::INDEX] as usize];
-            // A zero timestamp marks a frame the driver dropped.
-            let result = (ts != 0 && map.len >= len).then(|| {
+            // A zero timestamp marks a frame the driver dropped. A mapping
+            // smaller than a frame is not a drop: polling again would get
+            // the same buffer forever, so it is an error (after requeueing).
+            let too_small = ts != 0 && !within(0, len, map.len);
+            let have = map.len;
+            let result = (ts != 0 && !too_small).then(|| {
                 (use_frame.take().expect("called once"))(FrameRef {
                     width: w,
                     height: h,
@@ -426,6 +446,14 @@ impl Sensor {
             });
             let mut back = v4l2::buffer(q[buf::INDEX]);
             v4l2::ioctl_words(fd, v4l2::VIDIOC_QBUF, &mut back).map_err(self.fail("QBUF"))?;
+            if too_small {
+                return FrameMappingSnafu {
+                    index: self.index,
+                    have,
+                    need: len,
+                }
+                .fail();
+            }
             if let Some(r) = result {
                 return Ok(r);
             }
@@ -528,6 +556,17 @@ pub fn sensors(sysfs: &Path) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M3: the bounds check frames and encoder packets go through.
+    #[test]
+    fn within_checks_the_whole_range() {
+        assert!(within(0, 100, 100));
+        assert!(!within(0, 101, 100));
+        assert!(within(40, 60, 100));
+        assert!(!within(41, 60, 100));
+        assert!(!within(usize::MAX, 2, 100));
+        assert!(within(100, 0, 100));
+    }
 
     /// A synthetic `AK_ISP_3D_NR_STAT_INFO`: max 0x1234, cell (col, row) =
     /// row * 256 + col, level 0xdead_beef.

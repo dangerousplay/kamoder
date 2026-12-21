@@ -355,7 +355,8 @@ fn shipped_version_file_is_kept() {
 }
 
 const LIBC_V1: &[u8] = b"libc v1";
-const KBOOT_V1: &[u8] = b"kboot v1";
+const KBOOT_V1: &[u8] = b"#!/bin/sh\necho kboot v1\n";
+const KBOOT_V2: &[u8] = b"#!/bin/sh\necho kboot v2\n";
 const CONFIG_V1: &[u8] = b"#!/bin/sh\n# config v1\n";
 
 fn shim_v1() -> Fixture {
@@ -399,7 +400,7 @@ fn boot_shim_replaces_only_changed_files() {
     );
 
     let mut fx = Fixture::standard().with_boot(&[
-        ("boot/bin/kboot", b"kboot v2", 0o755),
+        ("boot/bin/kboot", KBOOT_V2, 0o755),
         ("boot/lib/sys/libc.so.0", LIBC_V1, 0o755),
         ("factory/config.sh", CONFIG_V1, 0o755),
     ]);
@@ -408,7 +409,7 @@ fn boot_shim_replaces_only_changed_files() {
     let run = install(&fx, &layout, Slot::B);
     run.result.unwrap();
     assert_eq!(run.store.shim_replaced(), ["boot/bin/kboot"]);
-    assert_eq!(read(layout.boot_dir().join("bin/kboot")), b"kboot v2");
+    assert_eq!(read(layout.boot_dir().join("bin/kboot")), KBOOT_V2);
     assert_eq!(fs::metadata(&libc).unwrap().ino(), libc_ino);
     assert_eq!(fs::metadata(&config).unwrap().ino(), config_ino);
 }
@@ -418,12 +419,12 @@ fn corrupt_boot_shim_changes_nothing() {
     let (tmp, layout) = card("shim-corrupt");
     install(&shim_v1(), &layout, Slot::A).result.unwrap();
     let mut fx = Fixture::standard().with_boot(&[
-        ("boot/bin/kboot", b"kboot v2", 0o755),
+        ("boot/bin/kboot", KBOOT_V2, 0o755),
         ("factory/config.sh", b"#!/bin/sh\n# config v2\n", 0o755),
     ]);
     // config.sh content differs from what the manifest lists.
     fx.parts[1].payload = tar_gz(&specs(&[
-        ("boot/bin/kboot", b"kboot v2", 0o755),
+        ("boot/bin/kboot", KBOOT_V2, 0o755),
         ("factory/config.sh", b"#!/bin/sh\n# config XX\n", 0o755),
     ]));
     let run = install(&fx, &layout, Slot::B);
@@ -439,6 +440,42 @@ fn corrupt_boot_shim_changes_nothing() {
     // The slot payload was fine but the install as a whole failed.
     assert!(!layout.install_dir(Slot::A).exists());
     assert!(!run.control.load().unwrap().slot(Slot::A).bootable);
+}
+
+/// M11: a staged kboot that does not run, or a config.sh that does not
+/// parse, is refused before any shim file is replaced.
+#[test]
+fn broken_boot_shim_is_refused_before_install() {
+    for (case, kboot, config) in [
+        ("kboot", &b"#!/bin/sh\nexit 3\n"[..], CONFIG_V1),
+        ("config", KBOOT_V2, &b"#!/bin/sh\nif then fi\n"[..]),
+    ] {
+        let (tmp, layout) = card(&format!("shim-broken-{case}"));
+        install(&shim_v1(), &layout, Slot::A).result.unwrap();
+        let fx = Fixture::standard().with_boot(&[
+            ("boot/bin/kboot", kboot, 0o755),
+            ("boot/lib/sys/libc.so.0", LIBC_V1, 0o755),
+            ("factory/config.sh", config, 0o755),
+        ]);
+        let run = install(&fx, &layout, Slot::B);
+        assert!(
+            matches!(&run.result, Err(Error::ShimCheck { .. })),
+            "{case}: {:?}",
+            run.result
+        );
+        assert_eq!(
+            read(layout.boot_dir().join("bin/kboot")),
+            KBOOT_V1,
+            "{case}"
+        );
+        assert_eq!(
+            read(tmp.path().join("Factory/config.sh")),
+            CONFIG_V1,
+            "{case}"
+        );
+        assert!(!layout.boot_dir().join("bin/kboot.new").exists(), "{case}");
+        assert!(!tmp.path().join("Factory/config.sh.new").exists(), "{case}");
+    }
 }
 
 #[test]

@@ -21,9 +21,7 @@ msf-rtp = { version = "=0.4.2", features = ["h264", "pcm"] }
 msf-sdp = { version = "=0.2.4", features = ["h264"] }
 # Annex-B start-code scanning, the same routine the packetizer uses.
 msf-util = { version = "=0.1.0", features = ["h264"] }
-# Digest challenge builder and response verification (MD5, qop=auth).
-ttpkit-auth = "=0.2.1"
-# Already in the tree through msf-rtp; session ids, SSRCs, nonce key.
+# Already in the tree through msf-rtp; session ids and SSRCs.
 rand = "0.10"
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -47,6 +45,8 @@ tracing.workspace = true
 metrics.workspace = true
 
 [dev-dependencies]
+# The integration tests answer Digest challenges as a client would.
+ttpkit-auth = "=0.2.1"
 # Pure-Rust RTSP client, host only: the integration tests DESCRIBE/SETUP/PLAY
 # through it and depacketize what we send. Dev-dependencies are never built
 # for the camera.
