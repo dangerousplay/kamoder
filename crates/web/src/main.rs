@@ -41,7 +41,6 @@ use ::auth::Role;
 use axum::serve::ListenerExt;
 use clap::{Parser, Subcommand};
 use eyre::{bail, Result, WrapErr};
-use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -352,10 +351,17 @@ async fn serve(state: AppState, tls: Option<Tls>) -> Result<()> {
     let graceful = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stop| *stop).await;
     };
-    let service = app::app(state).into_make_service_with_connect_info::<SocketAddr>();
-    let http = axum::serve(listener, service.clone())
-        .with_graceful_shutdown(graceful(stop_rx.clone()))
-        .into_future();
+    let router = app::app(state);
+    let service = router
+        .clone()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    // Plain HTTP through hyper directly: header-read timeout and a
+    // connection cap (`web::plain`). HTTPS bounds its handshakes itself.
+    let http_stop = stop_rx.clone();
+    let http = async move {
+        web::plain::serve(listener, router, http_stop, Default::default()).await;
+        Ok::<(), std::io::Error>(())
+    };
     let https_stop = stop_rx.clone();
     let https = async move {
         let Some((listener, config)) = tls else {

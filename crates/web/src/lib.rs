@@ -41,6 +41,7 @@ pub mod hardware;
 pub mod lights;
 pub mod logs;
 pub mod onvif;
+pub mod plain;
 pub mod ptz;
 pub mod rate_limit;
 pub mod services;
