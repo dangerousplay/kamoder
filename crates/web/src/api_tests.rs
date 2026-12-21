@@ -1438,6 +1438,23 @@ async fn ssh_password_and_keys() {
     assert_eq!(reply.json()["keys"], json!([]));
     let reply = send(&router, bare_req(Method::DELETE, &path, &admin)).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    // M7: a hand-added line the editor cannot keep (key options) makes the
+    // file read-only for the API, rather than silently dropping that line.
+    let keys_file = dir.join("etc/anyka-sshd.authorized_keys");
+    let hand = format!("from=\"10.0.0.1\" {TEST_KEY}\n");
+    std::fs::write(&keys_file, &hand).unwrap();
+    let body = json!({ "key": TEST_KEY });
+    let reply = send(
+        &router,
+        json_req(Method::POST, "/api/ssh/keys", &admin, body),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text());
+    assert_eq!(reply.code(), "keys_file_not_editable");
+    let reply = send(&router, bare_req(Method::DELETE, &path, &admin)).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(std::fs::read_to_string(&keys_file).unwrap(), hand);
 }
 
 /// A two-sensor board profile, as the supervisor would hand it over.

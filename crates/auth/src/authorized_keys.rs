@@ -154,6 +154,55 @@ pub fn load(path: &Path) -> Vec<Key> {
         .unwrap_or_default()
 }
 
+/// Why [`load_for_edit`] refused a file.
+#[derive(Debug, Snafu)]
+pub enum EditError {
+    #[snafu(display("cannot read {}: {source}", path.display()))]
+    Read {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+    #[snafu(display(
+        "{} has {skipped} line(s) this editor cannot keep (key options, unsupported types or more than {MAX_KEYS} keys); edit it by hand",
+        path.display()
+    ))]
+    Skipped {
+        path: std::path::PathBuf,
+        skipped: usize,
+    },
+}
+
+/// Keys in the file at `path`, for a load-modify-write. Unlike [`load`],
+/// which serves logins and skips what it cannot use, this refuses a file it
+/// could not read whole or that has lines [`render`] would not write back:
+/// rewriting it would silently delete them. A missing file has no keys.
+pub fn load_for_edit(path: &Path) -> Result<Vec<Key>, EditError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(EditError::Read {
+                path: path.to_owned(),
+                source,
+            })
+        }
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let keys = parse(&text);
+    let skipped = lines.len() - keys.len();
+    if skipped > 0 {
+        return Err(EditError::Skipped {
+            path: path.to_owned(),
+            skipped,
+        });
+    }
+    Ok(keys)
+}
+
 /// File contents for `keys`.
 pub fn render(keys: &[Key]) -> String {
     let mut out =
@@ -172,6 +221,37 @@ mod tests {
     // A throwaway key from `ssh-keygen -t ed25519`; `ssh-keygen -lf` prints
     // the fingerprint asserted below.
     const ED: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAFQSXCNBe1s8MCZkJsvOne+u5PdkPmIhGxUII9Rwk9S test@host";
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("keys-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// M7: an edit starts only from a file that was read whole and holds
+    /// nothing a rewrite would drop.
+    #[test]
+    fn load_for_edit_refuses_lossy_files() {
+        let dir = scratch("edit");
+        let path = dir.join("authorized_keys");
+        assert_eq!(load_for_edit(&path).unwrap(), Vec::new());
+
+        std::fs::write(&path, format!("# c\n\n{ED}\n")).unwrap();
+        assert_eq!(load_for_edit(&path).unwrap(), vec![Key::parse(ED).unwrap()]);
+
+        std::fs::write(&path, format!("{ED}\ncommand=\"x\" {ED}\n")).unwrap();
+        assert!(matches!(
+            load_for_edit(&path),
+            Err(EditError::Skipped { skipped: 1, .. })
+        ));
+        // `load` still serves logins with what it can use.
+        assert_eq!(load(&path).len(), 1);
+
+        // A directory cannot be read as a file.
+        assert!(matches!(load_for_edit(&dir), Err(EditError::Read { .. })));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_and_fingerprints() {
