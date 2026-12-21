@@ -188,6 +188,15 @@ fn service(card: &Card, source: &FakeSource) -> (Arc<Service<FakeSource>>, Harne
     (Service::new(config, source.clone()).unwrap(), harness)
 }
 
+/// The service as started from slot `b`'s directory (config.sh's
+/// `--slot-dir` when b boots), which is what decides the running slot.
+fn service_in_b(card: &Card, source: &FakeSource) -> (Arc<Service<FakeSource>>, Harness) {
+    let dir = card.layout.install_dir(Slot::B);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (config, harness) = config(card, TrustedKeys::test_key(), &dir);
+    (Service::new(config, source.clone()).unwrap(), harness)
+}
+
 async fn request(
     svc: &Arc<Service<FakeSource>>,
     req: Request,
@@ -761,7 +770,7 @@ async fn installs_are_refused_during_a_trial() {
     rec.last_booted = Some(Slot::B);
     store_record(&card, &rec);
     let source = FakeSource::default();
-    let (svc, _h) = service(&card, &source);
+    let (svc, _h) = service_in_b(&card, &source);
     let status = svc.status();
     assert!(status.trial && !status.committed);
     assert_eq!(status.phase, Phase::Trial);
@@ -792,7 +801,7 @@ async fn rollback_needs_a_committed_other_slot() {
     rec = bootctl::mark_successful(&rec, Slot::B);
     rec.last_booted = Some(Slot::B);
     store_record(&card, &rec);
-    let (svc, h) = service(&card, &source);
+    let (svc, h) = service_in_b(&card, &source);
     assert_eq!(
         request(&svc, Request::Rollback { reboot: true }).await,
         Ok(None)
@@ -1215,4 +1224,32 @@ async fn without_a_key_the_manifest_check_is_skipped() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(record(&card).slot(Slot::B).successful, "{:?}", svc.status());
+}
+
+/// H1: a stale `last_booted` (kboot select failed, config.sh used
+/// `boot/last`) must not override the directory actually running.
+#[test]
+fn booted_slot_trusts_the_slot_directory_over_a_stale_record() {
+    let tmp = TempDir::new("booted-slot");
+    let layout = Layout::new(tmp.path());
+    std::fs::create_dir_all(layout.install_dir(Slot::B)).unwrap();
+    std::fs::create_dir_all(layout.install_dir(Slot::A)).unwrap();
+    let mut record = Record::default_legacy();
+
+    record.last_booted = Some(Slot::A);
+    assert_eq!(
+        booted_slot(&record, &layout, &layout.install_dir(Slot::B)),
+        Slot::B
+    );
+    record.last_booted = Some(Slot::B);
+    assert_eq!(
+        booted_slot(&record, &layout, &layout.install_dir(Slot::A)),
+        Slot::A
+    );
+    assert_eq!(booted_slot(&record, &layout, layout.data_root()), Slot::A);
+    // A directory that is neither slot: the record decides, else legacy `a`.
+    let elsewhere = tmp.path().join("elsewhere");
+    assert_eq!(booted_slot(&record, &layout, &elsewhere), Slot::B);
+    record.last_booted = None;
+    assert_eq!(booted_slot(&record, &layout, &elsewhere), Slot::A);
 }

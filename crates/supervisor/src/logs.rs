@@ -10,8 +10,12 @@
 //! * writing to the SD card blocks, sometimes for a long time if the card is
 //!   doing wear levelling, and blocking inside the async runtime would stall
 //!   the supervision logic that has to notice process exits;
-//! * bounded means a service that floods its output applies backpressure to
-//!   its own log reader instead of growing a queue in 32 MB of RAM.
+//! * bounded means a service that floods its output cannot grow a queue in
+//!   32 MB of RAM. Senders never wait for room: `line`, `note` and `alert`
+//!   run on the single-threaded runtime, so blocking there while the card
+//!   stalls would stop reaping, restarts and the control socket. A full
+//!   queue drops the message and counts it in
+//!   `kamoder_supervisor_log_dropped_total`.
 
 use crate::console::{self, Alert, Console, Level};
 use file_rotate::{compression::Compression, suffix::AppendCount, ContentLimit, FileRotate};
@@ -85,11 +89,18 @@ pub struct LogSink {
 }
 
 impl LogSink {
-    /// Records one line of a child's output.
-    ///
-    /// Blocks if the writer is behind — that backpressure is deliberate.
+    /// Queues `command` without waiting: a full queue (writer stuck on the
+    /// card) drops it and counts the drop; a gone writer is ignored.
+    fn send(&self, command: Command) {
+        if let Err(std::sync::mpsc::TrySendError::Full(_)) = self.tx.try_send(command) {
+            counter!("kamoder_supervisor_log_dropped_total").increment(1);
+        }
+    }
+
+    /// Records one line of a child's output. Never blocks (see the module
+    /// doc); dropped when the writer is behind.
     pub fn line(&self, service: &str, stream: Stream, line: String) {
-        let _ = self.tx.send(Command::Line {
+        self.send(Command::Line {
             service: service.to_owned(),
             stream,
             line,
@@ -99,7 +110,7 @@ impl LogSink {
     /// Records a supervisor event in the service's own log, so the log tells
     /// the whole story of that process rather than just its stdout.
     pub fn note(&self, service: &str, note: impl Into<String>) {
-        let _ = self.tx.send(Command::Note {
+        self.send(Command::Note {
             service: service.to_owned(),
             note: note.into(),
         });
@@ -108,16 +119,18 @@ impl LogSink {
     /// Reports a failure on the serial console, with the last lines this
     /// service logged. Does nothing if no console was configured.
     pub fn alert(&self, service: &str, headline: impl Into<String>, critical: bool) {
-        let _ = self.tx.send(Command::Alert {
+        self.send(Command::Alert {
             service: service.to_owned(),
             headline: headline.into(),
             critical,
         });
     }
 
-    /// Asks the writer to flush. Used on shutdown.
+    /// Asks the writer to flush. Used on shutdown, which also runs on the
+    /// async runtime: never waits, so a stalled card cannot defeat the
+    /// shutdown timeout. The writer flushes when the last sink drops anyway.
     pub fn flush(&self) {
-        let _ = self.tx.send(Command::Flush);
+        let _ = self.tx.try_send(Command::Flush);
     }
 
     /// Builds a sink that discards everything, for unit tests that need a
@@ -287,6 +300,49 @@ fn format_line(prefix: os::time::LogPrefix, tag: &str, line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// H2: a writer stuck on the card (nothing draining the queue) must not
+    /// block the senders, which run on the async runtime.
+    #[test]
+    fn senders_never_block_on_a_stalled_writer() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let sink = LogSink { tx };
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&done);
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let worker = std::thread::spawn(move || {
+            metrics::with_local_recorder(&recorder, || {
+                for i in 0..100 {
+                    sink.line("svc", Stream::Stdout, format!("line {i}"));
+                }
+                sink.note("svc", "note");
+                sink.alert("svc", "alert", true);
+            });
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "a sender blocked");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        worker.join().unwrap();
+        // Only what fit was queued; every other message was dropped and
+        // counted.
+        assert_eq!(rx.try_iter().count(), 2);
+        let dropped = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .find(|(key, ..)| key.key().name() == "kamoder_supervisor_log_dropped_total")
+            .map(|(.., value)| value);
+        assert_eq!(
+            dropped,
+            Some(metrics_util::debugging::DebugValue::Counter(
+                100 + 1 + 1 - 2
+            ))
+        );
+    }
+
     use super::*;
     use os::time::{LocalTime, LogPrefix};
 
