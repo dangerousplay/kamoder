@@ -56,11 +56,12 @@ use pty::{Pty, WindowSize};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Notify};
 
@@ -98,6 +99,18 @@ const OUTPUT_CHUNK: usize = 8 * 1024;
 /// off the runtime thread means a login does not freeze other sessions; the
 /// cap keeps a password-guessing burst from spawning threads on a 32 MB device.
 const MAX_BLOCKING_THREADS: usize = 2;
+
+/// Connections served at once, before or after login. More are closed at
+/// once: each pre-auth connection can queue PBKDF2 work on the two blocking
+/// threads, and every connection costs RAM on a 32 MB board.
+const MAX_CONNECTIONS: usize = 8;
+
+/// Failed logins from one address within [`FAILURE_WINDOW`] after which new
+/// connections from it are closed until the window passes.
+const MAX_FAILURES: u32 = 10;
+const FAILURE_WINDOW: Duration = Duration::from_secs(600);
+/// Addresses remembered by [`FailedLogins`]; the oldest are forgotten first.
+const MAX_TRACKED_PEERS: usize = 256;
 
 /// SSH server for the camera: password login, PTY shells, exec.
 #[derive(Parser)]
@@ -214,20 +227,104 @@ fn serve_command(options: Options) -> Result<()> {
             .wrap_err_with(|| format!("cannot bind {}:{}", options.listen, options.port))?;
         tracing::info!(listen = %options.listen, port = options.port, "sshd listening");
 
-        let mut server = SshServer { store };
-        let running = server.run_on_socket(Arc::new(config), &listener);
-        let handle = running.handle();
-
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                tracing::info!("shutting down");
-                handle.shutdown("server shutting down".into());
-            }
-        });
-
-        running.await?;
+        let failures = Arc::new(Mutex::new(FailedLogins::default()));
+        let mut server = SshServer {
+            store,
+            failures: Arc::clone(&failures),
+        };
+        serve(&listener, Arc::new(config), &mut server, &failures).await;
         Ok::<_, eyre::Report>(())
     })
+}
+
+/// Accepts connections until SIGINT: at most [`MAX_CONNECTIONS`] at once,
+/// none from an address with too many recent failed logins. russh's own
+/// `run_on_socket` has neither limit, hence this loop around `run_stream`.
+async fn serve(
+    listener: &tokio::net::TcpListener,
+    config: Arc<russh::server::Config>,
+    server: &mut SshServer,
+    failures: &Mutex<FailedLogins>,
+) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let (socket, peer) = tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("shutting down");
+                return;
+            }
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    tracing::warn!(%error, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+        };
+        let blocked = failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .blocked(peer.ip(), Instant::now());
+        if blocked {
+            counter!("kamoder_sshd_refused_total", "reason" => "failed_logins").increment(1);
+            tracing::debug!(%peer, "too many failed logins; closing");
+            continue;
+        }
+        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+            counter!("kamoder_sshd_refused_total", "reason" => "connections").increment(1);
+            tracing::warn!(%peer, "too many connections; closing one");
+            continue;
+        };
+        let handler = server.new_client(Some(peer));
+        let config = Arc::clone(&config);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = socket.set_nodelay(true);
+            let result = match russh::server::run_stream(config, socket, handler).await {
+                Ok(session) => session.await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                if !matches!(error, russh::Error::Disconnect) {
+                    tracing::warn!(%error, "session error");
+                }
+            }
+        });
+    }
+}
+
+/// Failed logins per address, in a sliding window (M5): enough failures
+/// close new connections from that address until the window passes.
+#[derive(Debug, Default)]
+struct FailedLogins {
+    /// Address → (failures, time of the first one in the window).
+    peers: HashMap<IpAddr, (u32, Instant)>,
+}
+
+impl FailedLogins {
+    fn record(&mut self, ip: IpAddr, now: Instant) {
+        self.peers
+            .retain(|_, (_, first)| now.duration_since(*first) < FAILURE_WINDOW);
+        if !self.peers.contains_key(&ip) && self.peers.len() >= MAX_TRACKED_PEERS {
+            if let Some(oldest) = self
+                .peers
+                .iter()
+                .min_by_key(|(_, (_, first))| *first)
+                .map(|(ip, _)| *ip)
+            {
+                self.peers.remove(&oldest);
+            }
+        }
+        let entry = self.peers.entry(ip).or_insert((0, now));
+        entry.0 += 1;
+    }
+
+    fn blocked(&self, ip: IpAddr, now: Instant) -> bool {
+        self.peers.get(&ip).is_some_and(|(count, first)| {
+            *count >= MAX_FAILURES && now.duration_since(*first) < FAILURE_WINDOW
+        })
+    }
 }
 
 /// Counts sessions currently attached to a shell, for the gauge below.
@@ -368,6 +465,7 @@ impl Store {
 #[derive(Clone)]
 struct SshServer {
     store: Arc<Store>,
+    failures: Arc<Mutex<FailedLogins>>,
 }
 
 impl russh::server::Server for SshServer {
@@ -376,6 +474,8 @@ impl russh::server::Server for SshServer {
     fn new_client(&mut self, peer: Option<SocketAddr>) -> Self::Handler {
         SshSession {
             store: self.store.clone(),
+            failures: Arc::clone(&self.failures),
+            channel: None,
             peer,
             user: None,
             want_pty: false,
@@ -397,6 +497,10 @@ impl russh::server::Server for SshServer {
 /// Per-connection state.
 struct SshSession {
     store: Arc<Store>,
+    failures: Arc<Mutex<FailedLogins>>,
+    /// The one session channel this connection may have (see the crate
+    /// doc); requests for any other channel id are ignored.
+    channel: Option<ChannelId>,
     peer: Option<SocketAddr>,
     user: Option<String>,
     /// The client sent `pty-req`: run the next command on a terminal.
@@ -488,6 +592,21 @@ impl Drop for Process {
 }
 
 impl SshSession {
+    /// Whether `channel` is this connection's session channel.
+    fn is_ours(&self, channel: ChannelId) -> bool {
+        self.channel == Some(channel)
+    }
+
+    /// Counts a rejected login against the peer's address.
+    fn failed_login(&self) {
+        if let Some(peer) = self.peer {
+            self.failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(peer.ip(), Instant::now());
+        }
+    }
+
     fn peer(&self) -> String {
         self.peer
             .map(|addr| addr.to_string())
@@ -807,6 +926,7 @@ impl Handler for SshSession {
         } else {
             counter!("kamoder_sshd_auth_attempts_total", "outcome" => "rejected").increment(1);
             tracing::warn!(peer = %self.peer(), user, "password rejected");
+            self.failed_login();
             Ok(Auth::reject())
         }
     }
@@ -840,16 +960,27 @@ impl Handler for SshSession {
         } else {
             counter!("kamoder_sshd_auth_attempts_total", "outcome" => "rejected").increment(1);
             tracing::warn!(peer = %self.peer(), user, "public key rejected");
+            self.failed_login();
             Ok(Auth::reject())
         }
     }
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // One session channel per connection: the process, its input queue
+        // and the hang-up on close are per connection, so a second channel
+        // would feed and kill the first one's shell.
+        if self.channel.is_some() {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        self.channel = Some(channel.id());
         reply.accept().await;
         Ok(())
     }
@@ -921,10 +1052,13 @@ impl Handler for SshSession {
 
     async fn data(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         data: &[u8],
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.is_ours(channel) {
+            return Ok(());
+        }
         let Some(process) = self.process.as_mut() else {
             return Ok(());
         };
@@ -961,9 +1095,12 @@ impl Handler for SshSession {
 
     async fn channel_eof(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.is_ours(channel) {
+            return Ok(());
+        }
         self.eof = true;
         if let Some(process) = self.process.as_mut() {
             // Close the queue; the feeder writes what is left, then closes
@@ -992,15 +1129,53 @@ impl Handler for SshSession {
 
     async fn channel_close(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.is_ours(channel) {
+            return Ok(());
+        }
         // Behave like a real terminal going away, so the shell and its job
         // control children shut down instead of lingering.
         if let Some(process) = &self.process {
             process.hangup();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::from([192, 0, 2, last])
+    }
+
+    /// M5: enough failures close an address for the window, and only it.
+    #[test]
+    fn failed_logins_block_one_address_for_the_window() {
+        let mut failures = FailedLogins::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES - 1 {
+            failures.record(ip(1), t0);
+        }
+        assert!(!failures.blocked(ip(1), t0));
+        failures.record(ip(1), t0);
+        assert!(failures.blocked(ip(1), t0));
+        assert!(!failures.blocked(ip(2), t0));
+        assert!(!failures.blocked(ip(1), t0 + FAILURE_WINDOW));
+    }
+
+    #[test]
+    fn failed_logins_remember_a_bounded_number_of_peers() {
+        let mut failures = FailedLogins::default();
+        let t0 = Instant::now();
+        for i in 0..(MAX_TRACKED_PEERS + 10) {
+            let addr = IpAddr::from([10, 0, (i / 256) as u8, (i % 256) as u8]);
+            failures.record(addr, t0 + Duration::from_millis(i as u64));
+        }
+        assert_eq!(failures.peers.len(), MAX_TRACKED_PEERS);
     }
 }
 
