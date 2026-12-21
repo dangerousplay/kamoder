@@ -43,3 +43,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "supervisor"
 path = "src/main.rs"
+
+[dev-dependencies]
+# DebuggingRecorder: tests assert on counters (already in the tree through
+# telemetry's Prometheus exporter).
+metrics-util = { version = "0.20", default-features = false, features = ["debugging"] }

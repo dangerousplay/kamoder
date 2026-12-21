@@ -155,6 +155,10 @@ fn describe_metrics() {
         "Exit code of the last run, -1 if signalled"
     );
     describe_counter!(
+        "kamoder_supervisor_log_dropped_total",
+        "Log lines, notes and alerts dropped because the log writer was behind"
+    );
+    describe_counter!(
         "kamoder_supervisor_restarts_total",
         "Process restarts attempted"
     );
