@@ -12,7 +12,9 @@
 //! - **role** — the server enforces admin/viewer permissions itself; the
 //!   browser only hides buttons.
 //! - **gen** — a per-user counter bumped on every password or role change and
-//!   copied into each session token. PBKDF2 costs about a second on the
+//!   copied into each session token. A user added through [`WebUsers::add`]
+//!   starts at a random value, so a deleted and re-created account never
+//!   accepts the old account's tokens. PBKDF2 costs about a second on the
 //!   400 MHz ARM926EJ-S, so passwords are checked only at login; every later
 //!   request is an HMAC check plus a lookup in this in-memory table. A token
 //!   whose `gen` no longer matches (or whose user is gone) is refused, so a
@@ -274,8 +276,9 @@ impl WebUsers {
         self.refresh()?;
         ensure!(!self.users.contains_key(user), UserExistsSnafu { user });
         let hash = self.derive(password)?;
+        let gen = fresh_gen()?;
         let mut next = self.users.clone();
-        next.insert(user.to_owned(), Entry { role, hash, gen: 1 });
+        next.insert(user.to_owned(), Entry { role, hash, gen });
         self.persist(next)
     }
 
@@ -352,6 +355,20 @@ impl WebUsers {
         self.users = next;
         Ok(())
     }
+}
+
+/// A new user's first generation, random: tokens carry `(user, role, gen)`,
+/// so a user deleted and re-created under the same name and role must not
+/// start at the generation the old account's tokens still carry.
+fn fresh_gen() -> Result<u32> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 4];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Error::Hash {
+            reason: "cannot read random bytes from the system",
+        })?;
+    Ok(u32::from_ne_bytes(bytes))
 }
 
 /// Builds one users-file line for `user` with a fresh salt and generation 1.
@@ -472,9 +489,20 @@ mod tests {
         users.add("admin", Role::Admin, "adminpw").unwrap();
         users.add("view.er-1", Role::Viewer, "viewpw").unwrap();
 
-        assert_eq!(users.verify("admin", "adminpw"), Some((Role::Admin, 1)));
+        assert_eq!(users.verify("admin", "adminpw"), users.lookup("admin"));
+        assert_eq!(
+            users.lookup("admin").map(|(role, _)| role),
+            Some(Role::Admin)
+        );
         assert_eq!(users.verify("admin", "viewpw"), None);
-        assert_eq!(users.verify("view.er-1", "viewpw"), Some((Role::Viewer, 1)));
+        assert_eq!(
+            users.verify("view.er-1", "viewpw"),
+            users.lookup("view.er-1")
+        );
+        assert_eq!(
+            users.lookup("view.er-1").map(|(role, _)| role),
+            Some(Role::Viewer)
+        );
         assert_eq!(users.verify("ghost", "adminpw"), None);
 
         let reloaded = WebUsers::load(users.path()).unwrap();
@@ -486,7 +514,7 @@ mod tests {
         let fields: Vec<&str> = line.split(':').collect();
         assert_eq!(fields.len(), 7);
         assert_eq!(&fields[1..4], ["admin", "pbkdf2-sha256", "10"]);
-        assert_eq!(fields[6], "1");
+        assert_eq!(fields[6], users.lookup("admin").unwrap().1.to_string());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -536,13 +564,14 @@ mod tests {
         let mut users = table(&dir);
         users.add("root", Role::Admin, "pw").unwrap();
         users.add("guest", Role::Viewer, "pw").unwrap();
+        let root = users.lookup("root");
 
         assert!(matches!(users.delete("root"), Err(Error::LastAdmin)));
         assert!(matches!(
             users.set_role("root", Role::Viewer),
             Err(Error::LastAdmin)
         ));
-        assert_eq!(users.lookup("root"), Some((Role::Admin, 1)));
+        assert_eq!(users.lookup("root"), root);
 
         // With a second admin, either may go.
         users.set_role("guest", Role::Admin).unwrap();
@@ -566,22 +595,48 @@ mod tests {
         let mut users = table(&dir);
         users.add("root", Role::Admin, "old").unwrap();
         users.add("bob", Role::Viewer, "pw").unwrap();
+        let root0 = users.lookup("root").unwrap().1;
+        let bob0 = users.lookup("bob").unwrap().1;
 
         users.set_password("root", "new").unwrap();
         assert_eq!(users.verify("root", "old"), None);
-        assert_eq!(users.verify("root", "new"), Some((Role::Admin, 2)));
+        assert_eq!(
+            users.verify("root", "new"),
+            Some((Role::Admin, root0.wrapping_add(1)))
+        );
 
         users.set_role("bob", Role::Admin).unwrap();
-        assert_eq!(users.lookup("bob"), Some((Role::Admin, 2)));
+        assert_eq!(
+            users.lookup("bob"),
+            Some((Role::Admin, bob0.wrapping_add(1)))
+        );
         // Same role: nothing changes.
         users.set_role("bob", Role::Admin).unwrap();
-        assert_eq!(users.lookup("bob"), Some((Role::Admin, 2)));
+        assert_eq!(
+            users.lookup("bob"),
+            Some((Role::Admin, bob0.wrapping_add(1)))
+        );
 
         assert!(matches!(
             users.set_password("nobody", "x"),
             Err(Error::UnknownUser { .. })
         ));
         assert_eq!(WebUsers::load(users.path()).unwrap().users, users.users);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// M6: a user deleted and re-created with the same name and role does
+    /// not get back the generation the old account's tokens carry.
+    #[test]
+    fn a_recreated_user_gets_a_new_generation() {
+        let dir = scratch("recreate");
+        let mut users = table(&dir);
+        users.add("root", Role::Admin, "pw").unwrap();
+        users.add("bob", Role::Viewer, "pw").unwrap();
+        let old = users.lookup("bob").unwrap();
+        users.delete("bob").unwrap();
+        users.add("bob", Role::Viewer, "pw").unwrap();
+        assert_ne!(users.lookup("bob").unwrap(), old);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -597,7 +652,11 @@ mod tests {
         other.add("second", Role::Viewer, "pw").unwrap();
 
         assert!(users.refresh().unwrap());
-        assert_eq!(users.lookup("second"), Some((Role::Viewer, 1)));
+        assert_eq!(users.lookup("second"), other.lookup("second"));
+        assert_eq!(
+            users.lookup("second").map(|(role, _)| role),
+            Some(Role::Viewer)
+        );
 
         std::fs::remove_file(users.path()).unwrap();
         assert!(users.refresh().unwrap());
@@ -630,6 +689,7 @@ mod tests {
         let dir = scratch("bad");
         let mut users = table(&dir);
         users.add("root", Role::Admin, "pw").unwrap();
+        let root = users.lookup("root");
         let good = std::fs::read_to_string(users.path()).unwrap();
         let line = good.lines().find(|l| l.starts_with("root:")).unwrap();
 
@@ -647,7 +707,7 @@ mod tests {
                 Err(Error::Malformed { line, .. }) => assert!(line >= 2, "{name}"),
                 other => panic!("{name}: {other:?}"),
             }
-            assert_eq!(users.lookup("root"), Some((Role::Admin, 1)), "{name}");
+            assert_eq!(users.lookup("root"), root, "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
