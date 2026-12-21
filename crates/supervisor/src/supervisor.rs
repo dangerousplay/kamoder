@@ -78,6 +78,31 @@ pub enum Resolved {
 struct Entry {
     args: ServiceArgs,
     actor: Option<ActorRef<ServiceActor>>,
+    /// When the actor was last rebuilt after dying, within the window.
+    rebuilds: Vec<std::time::Instant>,
+}
+
+/// Actor rebuilds allowed per service inside [`REBUILD_WINDOW`] before the
+/// root gives up on it (an actor that dies on start would otherwise spin).
+const MAX_ACTOR_REBUILDS: usize = 5;
+const REBUILD_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Records a rebuild at `now` and returns how long to wait first, or `None`
+/// when the service's actor died [`MAX_ACTOR_REBUILDS`] times in the window.
+fn rebuild_delay(
+    recent: &mut Vec<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    recent.retain(|at| now.duration_since(*at) < REBUILD_WINDOW);
+    if recent.len() >= MAX_ACTOR_REBUILDS {
+        return None;
+    }
+    recent.push(now);
+    let shift = (recent.len() - 1).min(5) as u32;
+    Some(
+        (std::time::Duration::from_millis(100) * 2u32.pow(shift))
+            .min(std::time::Duration::from_secs(2)),
+    )
 }
 
 pub struct Supervisor {
@@ -136,7 +161,11 @@ impl Actor for Supervisor {
         let mut supervisor = Supervisor {
             entries: plan
                 .into_iter()
-                .map(|args| Entry { args, actor: None })
+                .map(|args| Entry {
+                    args,
+                    actor: None,
+                    rebuilds: Vec::new(),
+                })
                 .collect(),
             logs,
             stopping: false,
@@ -180,7 +209,19 @@ impl Actor for Supervisor {
             return Ok(ControlFlow::Continue(()));
         }
 
-        tracing::error!(service = %name, ?reason, "service actor died, rebuilding");
+        let Some(delay) =
+            rebuild_delay(&mut self.entries[index].rebuilds, std::time::Instant::now())
+        else {
+            tracing::error!(service = %name, ?reason, "service actor keeps dying; giving up on it");
+            self.logs.alert(
+                &name,
+                format!("supervisor actor died {MAX_ACTOR_REBUILDS} times in a minute; not rebuilding it"),
+                self.entries[index].args.service.critical,
+            );
+            counter!("kamoder_supervisor_gave_up_total", "service" => name).increment(1);
+            return Ok(ControlFlow::Continue(()));
+        };
+        tracing::error!(service = %name, ?reason, ?delay, "service actor died, rebuilding");
         self.logs.note(
             &name,
             format!("supervisor actor died ({reason:?}), rebuilding"),
@@ -192,6 +233,9 @@ impl Actor for Supervisor {
         );
         counter!("kamoder_supervisor_actor_restarts_total", "service" => name).increment(1);
 
+        // A short pause keeps an actor that dies on start from spinning the
+        // CPU; the root handles nothing else meanwhile, so it stays short.
+        tokio::time::sleep(delay).await;
         if let Some(actor_ref) = actor_ref.upgrade() {
             self.start_child(&actor_ref, index).await;
         }
@@ -304,5 +348,27 @@ impl Message<Resolve> for Supervisor {
             },
             None => Resolved::Idle { critical },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M12: actor rebuilds back off and stop after the cap.
+    #[test]
+    fn actor_rebuilds_back_off_then_give_up() {
+        let t0 = std::time::Instant::now();
+        let mut recent = Vec::new();
+        let delays: Vec<_> = (0..MAX_ACTOR_REBUILDS)
+            .map(|_| rebuild_delay(&mut recent, t0).unwrap())
+            .collect();
+        assert!(delays.windows(2).all(|w| w[0] <= w[1]), "{delays:?}");
+        assert!(delays
+            .iter()
+            .all(|d| *d <= std::time::Duration::from_secs(2)));
+        assert_eq!(rebuild_delay(&mut recent, t0), None);
+        // Once the window has passed, rebuilding is allowed again.
+        assert!(rebuild_delay(&mut recent, t0 + REBUILD_WINDOW).is_some());
     }
 }

@@ -620,10 +620,14 @@ impl Message<Exited> for ServiceActor {
             return;
         }
 
-        if msg.success() {
-            self.consecutive_failures = 0;
-        } else {
-            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let ran = lock(&self.args.status).started_at.map(|at| at.elapsed());
+        self.consecutive_failures = next_failures(
+            self.consecutive_failures,
+            msg.success(),
+            ran,
+            self.args.service.restart_window(),
+        );
+        if !msg.success() {
             self.alert_after_exit(msg.describe());
         }
 
@@ -664,19 +668,62 @@ impl Message<IsRunning> for ServiceActor {
     }
 }
 
-/// Forwards one of the child's streams into the log sink, line by line.
+/// Longest line forwarded, bytes; longer output is split. `Lines` has no
+/// bound, so a child printing binary data or no newline would grow the
+/// supervisor's buffer without limit in 32 MB of RAM.
+const MAX_LINE: usize = 4096;
+
+/// The failure count after an exit: reset by a success, or by a run that
+/// lasted a whole restart window (a crash once a day must not stay at the
+/// longest back-off forever); otherwise one more.
+fn next_failures(previous: u32, success: bool, ran: Option<Duration>, window: Duration) -> u32 {
+    if success {
+        0
+    } else if ran.is_some_and(|ran| ran >= window) {
+        1
+    } else {
+        previous.saturating_add(1)
+    }
+}
+
+/// Forwards one of the child's streams into the log sink, line by line,
+/// each at most [`MAX_LINE`] bytes.
 fn pump<R>(service: String, logs: LogSink, reader: R, stream: Stream)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(reader).lines();
-        // `next_line` bounds each line internally at the buffer's growth, and
-        // the sink applies backpressure, so a chatty child cannot balloon RAM.
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(reader);
+        while let Some(line) = next_bounded_line(&mut reader).await {
             logs.line(&service, stream, line);
         }
     });
+}
+
+/// The next line of `reader` without its newline, cut at [`MAX_LINE`]
+/// bytes (the rest comes as the following line); `None` at end of stream
+/// or on a read error.
+async fn next_bounded_line<R>(reader: &mut BufReader<R>) -> Option<String>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let read = (&mut *reader)
+        .take(MAX_LINE as u64)
+        .read_until(b'\n', &mut buf)
+        .await
+        .ok()?;
+    if read == 0 {
+        return None;
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// The child's command line, working directory, stdio and environment.
@@ -716,6 +763,37 @@ fn build_command(args: &ServiceArgs) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M12: a long healthy run resets the back-off.
+    #[test]
+    fn failures_reset_after_a_healthy_run() {
+        let window = Duration::from_secs(60);
+        assert_eq!(next_failures(5, true, None, window), 0);
+        assert_eq!(
+            next_failures(5, false, Some(Duration::from_secs(1)), window),
+            6
+        );
+        assert_eq!(next_failures(5, false, Some(window), window), 1);
+        assert_eq!(next_failures(5, false, None, window), 6);
+        assert_eq!(next_failures(u32::MAX, false, None, window), u32::MAX);
+    }
+
+    /// M12: output without newlines arrives in bounded pieces.
+    #[tokio::test(flavor = "current_thread")]
+    async fn lines_are_bounded() {
+        let mut input = vec![b'x'; MAX_LINE + 10];
+        input.extend_from_slice(b"\r\nshort\nlast");
+        let mut reader = BufReader::new(&input[..]);
+        let first = next_bounded_line(&mut reader).await.unwrap();
+        assert_eq!(first.len(), MAX_LINE);
+        assert_eq!(
+            next_bounded_line(&mut reader).await.unwrap(),
+            "x".repeat(10)
+        );
+        assert_eq!(next_bounded_line(&mut reader).await.unwrap(), "short");
+        assert_eq!(next_bounded_line(&mut reader).await.unwrap(), "last");
+        assert_eq!(next_bounded_line(&mut reader).await, None);
+    }
     use crate::config::Restart;
     use std::ffi::OsStr;
 

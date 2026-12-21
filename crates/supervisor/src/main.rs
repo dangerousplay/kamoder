@@ -447,15 +447,19 @@ async fn wait_for_signal() {
     let mut term = match signal(SignalKind::terminate()) {
         Ok(stream) => stream,
         Err(error) => {
-            tracing::error!(%error, "cannot listen for SIGTERM");
-            return;
+            // Returning would shut every service down over a recoverable
+            // error; keep supervising and let SIGKILL stop us instead.
+            tracing::error!(%error, "cannot listen for SIGTERM; stop with SIGKILL");
+            return std::future::pending().await;
         }
     };
     let mut int = match signal(SignalKind::interrupt()) {
         Ok(stream) => stream,
         Err(error) => {
-            tracing::error!(%error, "cannot listen for SIGINT");
-            return;
+            // Returning would shut every service down over a recoverable
+            // error; keep supervising and let SIGKILL stop us instead.
+            tracing::error!(%error, "cannot listen for SIGINT; stop with SIGKILL");
+            return std::future::pending().await;
         }
     };
     tokio::select! {

@@ -23,16 +23,10 @@ use metrics::counter;
 use snafu::{ResultExt, Snafu};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
-    #[snafu(display("cannot create the log directory {}: {source}", path.display()))]
-    CreateDir {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-
     #[snafu(display("cannot start the log writer thread: {source}"))]
     Thread { source: std::io::Error },
 }
@@ -155,10 +149,25 @@ pub fn start(
     console: Option<Console>,
     console_level: Option<Level>,
 ) -> Result<LogSink> {
-    std::fs::create_dir_all(log_dir).context(CreateDirSnafu { path: log_dir })?;
+    // Supervision must not depend on the card: without a log directory
+    // (read-only, full or missing SD) the writer still serves the console
+    // and the alert tails, and only the files are skipped. (file-rotate
+    // would panic creating a file there.)
+    let files_enabled = match std::fs::create_dir_all(log_dir) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(
+                %error,
+                path = %log_dir.display(),
+                "cannot create the log directory; service logs go to the console only"
+            );
+            false
+        }
+    };
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<Command>(QUEUE_DEPTH);
-    let dir = log_dir.to_path_buf();
+    // `None`: no files, console and tails only.
+    let dir = files_enabled.then(|| log_dir.to_path_buf());
 
     std::thread::Builder::new()
         .stack_size(128 * 1024)
@@ -186,7 +195,7 @@ pub fn start(
                         }
                         write_line(
                             &mut files,
-                            &dir,
+                            dir.as_deref(),
                             max_bytes,
                             keep,
                             &service,
@@ -198,7 +207,15 @@ pub fn start(
                     }
                     Command::Note { service, note } => {
                         remember(&mut tails, &service, "sup", &note);
-                        write_line(&mut files, &dir, max_bytes, keep, &service, "sup", &note);
+                        write_line(
+                            &mut files,
+                            dir.as_deref(),
+                            max_bytes,
+                            keep,
+                            &service,
+                            "sup",
+                            &note,
+                        );
                     }
                     Command::Flush => {
                         for file in files.values_mut() {
@@ -254,13 +271,16 @@ fn remember(tails: &mut HashMap<String, VecDeque<String>>, service: &str, tag: &
 
 fn write_line(
     files: &mut HashMap<String, FileRotate<AppendCount>>,
-    dir: &Path,
+    dir: Option<&Path>,
     max_bytes: usize,
     keep: usize,
     service: &str,
     tag: &str,
     line: &str,
 ) {
+    let Some(dir) = dir else {
+        return;
+    };
     let file = files.entry(service.to_owned()).or_insert_with(|| {
         FileRotate::new(
             dir.join(format!("{service}.log")),
@@ -341,6 +361,21 @@ mod tests {
                 100 + 1 + 1 - 2
             ))
         );
+    }
+
+    /// M12: no log directory (read-only or missing card) is not fatal:
+    /// the sink still works, only the files are skipped.
+    #[test]
+    fn a_missing_log_directory_is_not_fatal() {
+        let file = std::env::temp_dir().join(format!("logs-not-a-dir-{}", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let dir = file.join("logs");
+        let sink = start(&dir, 1024, 1, None, None).expect("starts without files");
+        sink.line("svc", Stream::Stdout, "hello".into());
+        sink.note("svc", "note");
+        sink.flush();
+        assert!(!dir.exists());
+        let _ = std::fs::remove_file(file);
     }
 
     use super::*;
